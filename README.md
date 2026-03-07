@@ -1,6 +1,6 @@
 # Spruce
 
-Spruce is a command-line-built macOS file manager with a `/`-rooted explorer model.
+Spruce is simple two pane file manager for MacOS
 
 ## Development
 
@@ -8,7 +8,7 @@ Spruce is a command-line-built macOS file manager with a `/`-rooted explorer mod
 
 `swift run Spruce`
 
-`swift test --disable-xctest`
+`swift test` 
 
 Pass a launch path to open there instead of `~`:
 
@@ -38,12 +38,10 @@ Remove the user-local install with:
 
 `./scripts/uninstall-user.sh`
 
-## Current State
+## File Operation Safety
 
-The first implementation includes:
+Spruce performs conflict handling defensively
 
-- Swift Package Manager project layout
-- SwiftUI shell with AppKit-backed folder tree and details list
-- `/` as the navigation root
-- `~` or explicit launch-path startup behavior
-- Direct filesystem access with normal macOS/Unix permission errors
+- `Replace` stages the new item first and commits it with `FileManager.replaceItemAt(...)`, so a failed copy, move, rename, or folder creation does not destroy the existing destination.
+- Conflict prompts carry a snapshot of the source and destination. If either side changes before a destructive replace is committed, Spruce re-raises the conflict instead of acting on stale information.
+- Rename and create-folder inputs reject empty names, `/`, `.` and `..`, and the final child URL is validated to stay inside the intended parent directory.

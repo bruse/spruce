@@ -248,9 +248,14 @@ final class ExplorerModel: ObservableObject {
     @Published private(set) var filterFocusRequest = UUID()
     @Published private(set) var canGoBack = false
     @Published private(set) var canGoForward = false
+    @Published private(set) var pendingTransfer: PendingTransfer?
+    @Published private(set) var activeNamePrompt: NamePromptConfiguration?
+    @Published private(set) var presentedDetails: FileDetails?
 
     private let fileSystem: FileSystemService
+    private let fileOperations: FileOperationService
     private let homeDirectory: URL
+    private let resolveConflict: (FileOperationConflict) -> FileConflictChoice
     private var allItems: [FileItem] = []
     private var filterSessionSnapshot: FilterSessionSnapshot?
     private var backHistory: [URL] = []
@@ -259,7 +264,9 @@ final class ExplorerModel: ObservableObject {
     init(
         launchURL: URL,
         fileSystem: FileSystemService = FileSystemService(),
-        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+        fileOperations: FileOperationService = FileOperationService(),
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        resolveConflict: ((FileOperationConflict) -> FileConflictChoice)? = nil
     ) {
         self.homeDirectory = homeDirectory.standardizedFileURL
         self.currentDirectory = launchURL.standardizedFileURL
@@ -270,6 +277,8 @@ final class ExplorerModel: ObservableObject {
             childrenLoaded: false
         )
         self.fileSystem = fileSystem
+        self.fileOperations = fileOperations
+        self.resolveConflict = resolveConflict ?? { DefaultFileConflictResolver.resolve($0) }
 
         loadChildren(of: rootNode)
         ensurePathVisibleInTree(currentDirectory)
@@ -286,6 +295,22 @@ final class ExplorerModel: ObservableObject {
 
     var isAtHomeDirectory: Bool {
         currentDirectory.path == homeDirectory.path
+    }
+
+    var canPaste: Bool {
+        pendingTransfer != nil
+    }
+
+    var canRenameSelection: Bool {
+        selectedFileItems.count == 1
+    }
+
+    var canShowSelectionDetails: Bool {
+        selectedFileItems.count == 1
+    }
+
+    var hasSelection: Bool {
+        !selectedFileItems.isEmpty
     }
 
     @discardableResult
@@ -478,6 +503,177 @@ final class ExplorerModel: ObservableObject {
         return (true, snapshot.focusTarget)
     }
 
+    func copySelection() {
+        let items = selectedFileItems
+        guard !items.isEmpty else {
+            return
+        }
+
+        pendingTransfer = PendingTransfer(operation: .copy, sourceURLs: items.map(\.url))
+        noticeText = "\(items.count) item\(items.count == 1 ? "" : "s") ready to copy"
+    }
+
+    func cutSelection() {
+        let items = selectedFileItems
+        guard !items.isEmpty else {
+            return
+        }
+
+        pendingTransfer = PendingTransfer(operation: .move, sourceURLs: items.map(\.url))
+        noticeText = "\(items.count) item\(items.count == 1 ? "" : "s") ready to move"
+    }
+
+    func pasteIntoCurrentDirectory() {
+        guard let pendingTransfer else {
+            return
+        }
+
+        _ = transferItems(
+            pendingTransfer.sourceURLs,
+            operation: pendingTransfer.operation,
+            to: currentDirectory,
+            clearPendingTransferOnSuccess: pendingTransfer.operation == .move,
+            noticeText: pendingTransfer.operation == .copy ? "Copied" : "Moved"
+        )
+    }
+
+    func moveSelectionToTrash() {
+        let items = selectedFileItems
+        guard !items.isEmpty else {
+            return
+        }
+
+        let affectedDirectories = Set(items.map { $0.url.deletingLastPathComponent().standardizedFileURL })
+        var trashedCount = 0
+
+        for item in items {
+            do {
+                try fileOperations.trashItem(at: item.url)
+                trashedCount += 1
+            } catch {
+                presentOperationFailure(error)
+                break
+            }
+        }
+
+        guard trashedCount > 0 else {
+            return
+        }
+
+        refreshAfterMutation(
+            affectedDirectories: affectedDirectories,
+            preferredSelectionPaths: [],
+            notice: "Moved \(trashedCount) item\(trashedCount == 1 ? "" : "s") to Trash"
+        )
+    }
+
+    func promptForRenameSelection() {
+        guard let item = primarySelectedItem else {
+            return
+        }
+
+        activeNamePrompt = NamePromptConfiguration(
+            title: "Rename",
+            message: "Enter a new name for \(item.name).",
+            submitTitle: "Rename",
+            initialValue: item.name,
+            mode: .rename(sourceURL: item.url)
+        )
+    }
+
+    func promptForNewFolder() {
+        activeNamePrompt = NamePromptConfiguration(
+            title: "New Folder",
+            message: "Create a new folder in \(currentDirectoryDisplayName).",
+            submitTitle: "Create",
+            initialValue: "Untitled Folder",
+            mode: .createFolder(parentDirectoryURL: currentDirectory)
+        )
+    }
+
+    func dismissNamePrompt() {
+        activeNamePrompt = nil
+    }
+
+    func submitNamePrompt(_ proposedName: String) {
+        guard let activeNamePrompt else {
+            return
+        }
+
+        self.activeNamePrompt = nil
+
+        switch activeNamePrompt.mode {
+        case let .rename(sourceURL):
+            performRename(sourceURL: sourceURL, proposedName: proposedName)
+        case let .createFolder(parentDirectoryURL):
+            performCreateFolder(in: parentDirectoryURL, proposedName: proposedName)
+        }
+    }
+
+    func showDetailsForSelection() {
+        guard let item = primarySelectedItem else {
+            return
+        }
+
+        do {
+            presentedDetails = try fileOperations.loadDetails(for: item.url)
+            noticeText = nil
+        } catch {
+            presentOperationFailure(error)
+        }
+    }
+
+    func dismissDetails() {
+        presentedDetails = nil
+    }
+
+    func resolvedTableDropDestinationDirectory(for row: Int?) -> URL {
+        guard let row,
+              displayedItems.indices.contains(row),
+              displayedItems[row].isDirectory else {
+            return currentDirectory
+        }
+
+        return displayedItems[row].url
+    }
+
+    func canAcceptDrop(
+        sourceURLs: [URL],
+        destinationDirectoryURL: URL
+    ) -> Bool {
+        guard !sourceURLs.isEmpty else {
+            return false
+        }
+
+        return sourceURLs.allSatisfy {
+            fileOperations.canTransferItem(at: $0, toDirectory: destinationDirectoryURL)
+        }
+    }
+
+    @discardableResult
+    func handleDrop(
+        sourceURLs: [URL],
+        to destinationDirectoryURL: URL,
+        preferredOperation: FileTransferOperation,
+        isInternal: Bool
+    ) -> Bool {
+        let resolvedOperation = isInternal
+            ? fileOperations.resolvedOperationForDrag(
+                preferredOperation: preferredOperation,
+                sourceURLs: sourceURLs,
+                destinationDirectoryURL: destinationDirectoryURL
+            )
+            : .copy
+
+        return transferItems(
+            sourceURLs,
+            operation: resolvedOperation,
+            to: destinationDirectoryURL,
+            clearPendingTransferOnSuccess: false,
+            noticeText: resolvedOperation == .copy ? "Copied" : "Moved"
+        )
+    }
+
     private func openDirectory(_ url: URL, revealInSidebar: Bool = false, recordHistory: Bool = true) {
         let nextDirectory = url.standardizedFileURL
         let didChangeDirectory = currentDirectory.path != nextDirectory.path
@@ -572,6 +768,18 @@ final class ExplorerModel: ObservableObject {
         return items.filter { !$0.isHiddenByPeriodPrefix }
     }
 
+    private var selectedFileItems: [FileItem] {
+        displayedItems.filter { selectedItemPaths.contains($0.url.path) }
+    }
+
+    private var primarySelectedItem: FileItem? {
+        guard let path = selectedItemPaths.first else {
+            return nil
+        }
+
+        return displayedItems.first { $0.url.path == path }
+    }
+
     private func updateStatusText() {
         let totalCount = displayedItems.count
 
@@ -596,6 +804,189 @@ final class ExplorerModel: ObservableObject {
     private func updateNavigationAvailability() {
         canGoBack = !backHistory.isEmpty
         canGoForward = !forwardHistory.isEmpty
+    }
+
+    @discardableResult
+    private func transferItems(
+        _ sourceURLs: [URL],
+        operation: FileTransferOperation,
+        to destinationDirectoryURL: URL,
+        clearPendingTransferOnSuccess: Bool,
+        noticeText: String
+    ) -> Bool {
+        let destinationDirectoryURL = destinationDirectoryURL.standardizedFileURL
+        let standardizedSourceURLs = sourceURLs.map(\.standardizedFileURL)
+        let affectedDirectories = Set(
+            standardizedSourceURLs.map { $0.deletingLastPathComponent().standardizedFileURL } +
+                [destinationDirectoryURL]
+        )
+        var resultingSelectionPaths: Set<String> = []
+        var completedCount = 0
+
+        outerLoop: for sourceURL in standardizedSourceURLs {
+            var expectedConflict: FileOperationConflict?
+            var conflictChoice: FileConflictChoice?
+
+            while true {
+                do {
+                    let resultURL: URL
+                    switch operation {
+                    case .copy:
+                        resultURL = try fileOperations.copyItem(
+                            at: sourceURL,
+                            toDirectory: destinationDirectoryURL,
+                            conflictChoice: conflictChoice,
+                            expectedConflict: expectedConflict
+                        )
+                    case .move:
+                        resultURL = try fileOperations.moveItem(
+                            at: sourceURL,
+                            toDirectory: destinationDirectoryURL,
+                            conflictChoice: conflictChoice,
+                            expectedConflict: expectedConflict
+                        )
+                    }
+
+                    if destinationDirectoryURL.path == currentDirectory.path {
+                        resultingSelectionPaths.insert(resultURL.path)
+                    }
+
+                    completedCount += 1
+                    break
+                } catch let FileOperationServiceError.conflict(conflict) {
+                    let nextChoice = resolveConflict(conflict)
+                    if nextChoice == .cancel {
+                        break outerLoop
+                    }
+                    expectedConflict = conflict
+                    conflictChoice = nextChoice
+                    continue
+                } catch let FileOperationServiceError.other(message) where message == "The operation was cancelled." {
+                    break outerLoop
+                } catch {
+                    presentOperationFailure(error)
+                    break outerLoop
+                }
+            }
+        }
+
+        guard completedCount > 0 else {
+            return false
+        }
+
+        if clearPendingTransferOnSuccess, operation == .move {
+            pendingTransfer = nil
+        }
+
+        refreshAfterMutation(
+            affectedDirectories: affectedDirectories,
+            preferredSelectionPaths: resultingSelectionPaths,
+            notice: "\(noticeText) \(completedCount) item\(completedCount == 1 ? "" : "s")"
+        )
+        return true
+    }
+
+    private func performRename(sourceURL: URL, proposedName: String) {
+        var expectedConflict: FileOperationConflict?
+        var conflictChoice: FileConflictChoice?
+
+        while true {
+            do {
+                let renamedURL = try fileOperations.renameItem(
+                    at: sourceURL,
+                    to: proposedName,
+                    conflictChoice: conflictChoice,
+                    expectedConflict: expectedConflict
+                )
+                refreshAfterMutation(
+                    affectedDirectories: [renamedURL.deletingLastPathComponent().standardizedFileURL],
+                    preferredSelectionPaths: [renamedURL.path],
+                    notice: "Renamed \(renamedURL.lastPathComponent)"
+                )
+                return
+            } catch let FileOperationServiceError.conflict(conflict) {
+                let nextChoice = resolveConflict(conflict)
+                if nextChoice == .cancel {
+                    return
+                }
+                expectedConflict = conflict
+                conflictChoice = nextChoice
+            } catch {
+                presentOperationFailure(error)
+                return
+            }
+        }
+    }
+
+    private func performCreateFolder(in directoryURL: URL, proposedName: String) {
+        var expectedConflict: FileOperationConflict?
+        var conflictChoice: FileConflictChoice?
+
+        while true {
+            do {
+                let folderURL = try fileOperations.createFolder(
+                    named: proposedName,
+                    in: directoryURL,
+                    conflictChoice: conflictChoice,
+                    expectedConflict: expectedConflict
+                )
+                refreshAfterMutation(
+                    affectedDirectories: [directoryURL.standardizedFileURL],
+                    preferredSelectionPaths: [folderURL.path],
+                    notice: "Created \(folderURL.lastPathComponent)"
+                )
+                return
+            } catch let FileOperationServiceError.conflict(conflict) {
+                let nextChoice = resolveConflict(conflict)
+                if nextChoice == .cancel {
+                    return
+                }
+                expectedConflict = conflict
+                conflictChoice = nextChoice
+            } catch {
+                presentOperationFailure(error)
+                return
+            }
+        }
+    }
+
+    private func refreshAfterMutation(
+        affectedDirectories: Set<URL>,
+        preferredSelectionPaths: Set<String>,
+        notice: String?
+    ) {
+        let normalizedDirectories = Set(affectedDirectories.map(\.standardizedFileURL))
+
+        for directoryURL in normalizedDirectories {
+            invalidateNode(at: directoryURL)
+        }
+
+        if normalizedDirectories.contains(where: { $0.path == currentDirectory.path }) {
+            reloadCurrentDirectoryContents()
+            let visiblePaths = Set(displayedItems.map(\.url.path))
+            let nextSelection = preferredSelectionPaths.intersection(visiblePaths)
+            if selectedItemPaths != nextSelection {
+                selectedItemPaths = nextSelection
+            }
+        }
+
+        noticeText = notice
+    }
+
+    private func presentOperationFailure(_ error: Error) {
+        if let fileOperationError = error as? FileOperationServiceError,
+           let description = fileOperationError.errorDescription {
+            noticeText = description
+            return
+        }
+
+        if let localizedError = error as? LocalizedError,
+           let description = localizedError.errorDescription {
+            noticeText = description
+            return
+        }
+
+        noticeText = (error as NSError).localizedDescription
     }
 
     private func ensurePathVisibleInTree(_ url: URL) {

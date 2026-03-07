@@ -20,6 +20,23 @@ struct ExplorerView: View {
             statusBar
         }
         .background(WindowTitleObserver(title: model.currentDirectoryDisplayName))
+        .sheet(isPresented: isNamePromptPresented) {
+            if let prompt = model.activeNamePrompt {
+                NamePromptSheet(
+                    prompt: prompt,
+                    onCancel: { model.dismissNamePrompt() },
+                    onSubmit: { model.submitNamePrompt($0) }
+                )
+            }
+        }
+        .sheet(isPresented: isDetailsPresented) {
+            if let details = model.presentedDetails {
+                FileDetailsSheet(
+                    details: details,
+                    onClose: { model.dismissDetails() }
+                )
+            }
+        }
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
                 homeButton
@@ -140,7 +157,123 @@ struct ExplorerView: View {
         .font(.system(size: 12))
         .padding(.leading, 16)
         .padding(.trailing, 12)
-        .padding(.vertical, 6)
+            .padding(.vertical, 6)
         .background(.bar)
+    }
+
+    private var isNamePromptPresented: Binding<Bool> {
+        Binding(
+            get: { model.activeNamePrompt != nil },
+            set: { isPresented in
+                if !isPresented {
+                    model.dismissNamePrompt()
+                }
+            }
+        )
+    }
+
+    private var isDetailsPresented: Binding<Bool> {
+        Binding(
+            get: { model.presentedDetails != nil },
+            set: { isPresented in
+                if !isPresented {
+                    model.dismissDetails()
+                }
+            }
+        )
+    }
+}
+
+private struct NamePromptSheet: View {
+    let prompt: NamePromptConfiguration
+    let onCancel: () -> Void
+    let onSubmit: (String) -> Void
+
+    @State private var proposedName: String
+    @FocusState private var isNameFieldFocused: Bool
+
+    init(
+        prompt: NamePromptConfiguration,
+        onCancel: @escaping () -> Void,
+        onSubmit: @escaping (String) -> Void
+    ) {
+        self.prompt = prompt
+        self.onCancel = onCancel
+        self.onSubmit = onSubmit
+        _proposedName = State(initialValue: prompt.initialValue)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(prompt.title)
+                .font(.headline)
+            Text(prompt.message)
+                .foregroundStyle(.secondary)
+
+            TextField("Name", text: $proposedName)
+                .textFieldStyle(.roundedBorder)
+                .focused($isNameFieldFocused)
+                .onSubmit(submit)
+
+            HStack {
+                Spacer()
+                Button("Cancel", action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                Button(prompt.submitTitle, action: submit)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 360)
+        .onAppear {
+            isNameFieldFocused = true
+        }
+    }
+
+    private func submit() {
+        onSubmit(proposedName)
+    }
+}
+
+private struct FileDetailsSheet: View {
+    let details: FileDetails
+    let onClose: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(details.name)
+                        .font(.title3)
+                    Text(details.fullPath)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                Spacer()
+                Button("Done", action: onClose)
+                    .keyboardShortcut(.defaultAction)
+            }
+
+            Form {
+                LabeledContent("Kind", value: details.kind)
+                LabeledContent("Size", value: details.sizeDescription)
+                LabeledContent("Modified", value: details.modifiedDescription)
+                LabeledContent("Owner", value: details.ownerName ?? "—")
+                LabeledContent("Group", value: details.groupName ?? "—")
+                LabeledContent("Permissions") {
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text(details.permissionsSymbolic)
+                            .font(.system(.body, design: .monospaced))
+                        Text(details.permissionsOctal)
+                            .font(.system(.body, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .formStyle(.grouped)
+        }
+        .padding(20)
+        .frame(minWidth: 480, minHeight: 320)
     }
 }

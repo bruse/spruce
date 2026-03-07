@@ -1,6 +1,20 @@
 import AppKit
 import SwiftUI
 
+private enum DraggingFileURLReader {
+    static func urls(from pasteboard: NSPasteboard) -> [URL] {
+        let options: [NSPasteboard.ReadingOptionKey: Any] = [
+            .urlReadingFileURLsOnly: true,
+        ]
+
+        guard let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL] else {
+            return []
+        }
+
+        return urls.map(\.standardizedFileURL)
+    }
+}
+
 final class WindowTitleObserverView: NSView {
     var onUpdateWindow: ((NSWindow?) -> Void)?
 
@@ -107,6 +121,7 @@ struct SidebarOutlineView: NSViewRepresentable {
         outlineView.focusRingType = .none
         outlineView.delegate = context.coordinator
         outlineView.dataSource = context.coordinator
+        outlineView.registerForDraggedTypes([.fileURL])
 
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
@@ -218,6 +233,48 @@ final class SidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOutlineView
         }
 
         model.selectTreeNode(node.url)
+    }
+
+    func outlineView(
+        _ outlineView: NSOutlineView,
+        validateDrop info: NSDraggingInfo,
+        proposedItem item: Any?,
+        proposedChildIndex childIndex: Int
+    ) -> NSDragOperation {
+        _ = childIndex
+
+        let sourceURLs = DraggingFileURLReader.urls(from: info.draggingPasteboard)
+        let destinationDirectoryURL = (item as? FolderNode)?.url ?? model.rootNode.url
+
+        guard model.canAcceptDrop(sourceURLs: sourceURLs, destinationDirectoryURL: destinationDirectoryURL) else {
+            return []
+        }
+
+        outlineView.setDropItem(item, dropChildIndex: NSOutlineViewDropOnItemIndex)
+        return info.draggingSource != nil ? preferredDragOperation(for: info) : .copy
+    }
+
+    func outlineView(
+        _ outlineView: NSOutlineView,
+        acceptDrop info: NSDraggingInfo,
+        item: Any?,
+        childIndex: Int
+    ) -> Bool {
+        _ = outlineView
+        _ = childIndex
+
+        let sourceURLs = DraggingFileURLReader.urls(from: info.draggingPasteboard)
+        let destinationDirectoryURL = (item as? FolderNode)?.url ?? model.rootNode.url
+        guard model.canAcceptDrop(sourceURLs: sourceURLs, destinationDirectoryURL: destinationDirectoryURL) else {
+            return false
+        }
+
+        return model.handleDrop(
+            sourceURLs: sourceURLs,
+            to: destinationDirectoryURL,
+            preferredOperation: preferredTransferOperation(for: info),
+            isInternal: info.draggingSource != nil
+        )
     }
 
     func outlineView(
@@ -365,6 +422,19 @@ final class SidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOutlineView
 
         contentView.scroll(to: NSPoint(x: visibleRect.origin.x, y: clampedY))
         scrollView.reflectScrolledClipView(contentView)
+    }
+
+    private func preferredTransferOperation(for draggingInfo: NSDraggingInfo) -> FileTransferOperation {
+        preferredDragOperation(for: draggingInfo) == .copy ? .copy : .move
+    }
+
+    private func preferredDragOperation(for draggingInfo: NSDraggingInfo) -> NSDragOperation {
+        if NSApp.currentEvent?.modifierFlags.contains(.option) == true {
+            return .copy
+        }
+
+        let mask = draggingInfo.draggingSourceOperationMask
+        return mask.contains(.copy) && !mask.contains(.move) ? .copy : .move
     }
 }
 
@@ -628,6 +698,7 @@ struct ToolbarFilterField: NSViewRepresentable {
 @MainActor
 private final class InteractiveFileTableView: NSTableView {
     var onActivateSelection: (() -> Bool)?
+    var onBuildContextMenu: ((Int?) -> NSMenu?)?
 
     override func keyDown(with event: NSEvent) {
         if shouldActivateSelection(for: event),
@@ -645,6 +716,12 @@ private final class InteractiveFileTableView: NSTableView {
         }
 
         return event.keyCode == 36 || event.keyCode == 76
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let point = convert(event.locationInWindow, from: nil)
+        let row = row(at: point)
+        return onBuildContextMenu?(row >= 0 ? row : nil)
     }
 }
 
@@ -668,6 +745,12 @@ struct FileTableView: NSViewRepresentable {
         tableView.onActivateSelection = { [weak coordinator = context.coordinator] in
             coordinator?.activateSelectedRow() ?? false
         }
+        tableView.onBuildContextMenu = { [weak coordinator = context.coordinator] row in
+            coordinator?.buildContextMenu(for: row)
+        }
+        tableView.registerForDraggedTypes([.fileURL])
+        tableView.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
+        tableView.setDraggingSourceOperationMask([.copy], forLocal: false)
 
         let nameColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(FileSortColumn.name.rawValue))
         nameColumn.title = "Name"
@@ -756,6 +839,61 @@ final class FileTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
 
     func numberOfRows(in tableView: NSTableView) -> Int {
         model.displayedItems.count
+    }
+
+    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+        guard model.displayedItems.indices.contains(row) else {
+            return nil
+        }
+
+        return model.displayedItems[row].url as NSURL
+    }
+
+    func tableView(
+        _ tableView: NSTableView,
+        validateDrop info: NSDraggingInfo,
+        proposedRow row: Int,
+        proposedDropOperation dropOperation: NSTableView.DropOperation
+    ) -> NSDragOperation {
+        _ = dropOperation
+
+        let sourceURLs = DraggingFileURLReader.urls(from: info.draggingPasteboard)
+        let destinationDirectoryURL = model.resolvedTableDropDestinationDirectory(
+            for: row >= 0 ? row : nil
+        )
+
+        guard model.canAcceptDrop(sourceURLs: sourceURLs, destinationDirectoryURL: destinationDirectoryURL) else {
+            return []
+        }
+
+        tableView.setDropRow(row >= 0 ? row : -1, dropOperation: .on)
+        return info.draggingSource != nil ? preferredDragOperation(for: info) : .copy
+    }
+
+    func tableView(
+        _ tableView: NSTableView,
+        acceptDrop info: NSDraggingInfo,
+        row: Int,
+        dropOperation: NSTableView.DropOperation
+    ) -> Bool {
+        _ = tableView
+        _ = dropOperation
+
+        let sourceURLs = DraggingFileURLReader.urls(from: info.draggingPasteboard)
+        let destinationDirectoryURL = model.resolvedTableDropDestinationDirectory(
+            for: row >= 0 ? row : nil
+        )
+
+        guard model.canAcceptDrop(sourceURLs: sourceURLs, destinationDirectoryURL: destinationDirectoryURL) else {
+            return false
+        }
+
+        return model.handleDrop(
+            sourceURLs: sourceURLs,
+            to: destinationDirectoryURL,
+            preferredOperation: preferredTransferOperation(for: info),
+            isInternal: info.draggingSource != nil
+        )
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -892,6 +1030,15 @@ final class FileTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         model.openDisplayedItem(at: row)
     }
 
+    func buildContextMenu(for row: Int?) -> NSMenu? {
+        if let row {
+            selectContextRowIfNeeded(row)
+            return itemContextMenu()
+        }
+
+        return backgroundContextMenu()
+    }
+
     func reloadDataIfNeeded() {
         guard let tableView else {
             return
@@ -938,5 +1085,154 @@ final class FileTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
             tableView.sortDescriptors = [descriptor]
             isApplyingSortDescriptor = false
         }
+    }
+
+    @objc
+    private func handleOpenMenuAction(_ sender: Any?) {
+        _ = sender
+        _ = model.openSelectedItem()
+    }
+
+    @objc
+    private func handleCopyMenuAction(_ sender: Any?) {
+        _ = sender
+        model.copySelection()
+    }
+
+    @objc
+    private func handleCutMenuAction(_ sender: Any?) {
+        _ = sender
+        model.cutSelection()
+    }
+
+    @objc
+    private func handleRenameMenuAction(_ sender: Any?) {
+        _ = sender
+        model.promptForRenameSelection()
+    }
+
+    @objc
+    private func handleTrashMenuAction(_ sender: Any?) {
+        _ = sender
+        model.moveSelectionToTrash()
+    }
+
+    @objc
+    private func handleDetailsMenuAction(_ sender: Any?) {
+        _ = sender
+        model.showDetailsForSelection()
+    }
+
+    @objc
+    private func handlePasteMenuAction(_ sender: Any?) {
+        _ = sender
+        model.pasteIntoCurrentDirectory()
+    }
+
+    @objc
+    private func handleNewFolderMenuAction(_ sender: Any?) {
+        _ = sender
+        model.promptForNewFolder()
+    }
+
+    @objc
+    private func handleRefreshMenuAction(_ sender: Any?) {
+        _ = sender
+        model.refreshCurrentDirectory()
+    }
+
+    private func selectContextRowIfNeeded(_ row: Int) {
+        guard let tableView,
+              row >= 0,
+              !tableView.selectedRowIndexes.contains(row) else {
+            return
+        }
+
+        isApplyingSelection = true
+        tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        isApplyingSelection = false
+        model.selectItems(at: tableView.selectedRowIndexes)
+    }
+
+    private func itemContextMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.addItem(makeMenuItem(
+            title: "Open",
+            action: #selector(handleOpenMenuAction(_:)),
+            isEnabled: model.hasSelection
+        ))
+        menu.addItem(.separator())
+        menu.addItem(makeMenuItem(
+            title: "Copy",
+            action: #selector(handleCopyMenuAction(_:)),
+            isEnabled: model.hasSelection
+        ))
+        menu.addItem(makeMenuItem(
+            title: "Cut",
+            action: #selector(handleCutMenuAction(_:)),
+            isEnabled: model.hasSelection
+        ))
+        menu.addItem(makeMenuItem(
+            title: "Rename",
+            action: #selector(handleRenameMenuAction(_:)),
+            isEnabled: model.canRenameSelection
+        ))
+        menu.addItem(makeMenuItem(
+            title: "Move to Trash",
+            action: #selector(handleTrashMenuAction(_:)),
+            isEnabled: model.hasSelection
+        ))
+        menu.addItem(.separator())
+        menu.addItem(makeMenuItem(
+            title: "Get Info",
+            action: #selector(handleDetailsMenuAction(_:)),
+            isEnabled: model.canShowSelectionDetails
+        ))
+        return menu
+    }
+
+    private func backgroundContextMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.addItem(makeMenuItem(
+            title: "Paste",
+            action: #selector(handlePasteMenuAction(_:)),
+            isEnabled: model.canPaste
+        ))
+        menu.addItem(.separator())
+        menu.addItem(makeMenuItem(
+            title: "New Folder",
+            action: #selector(handleNewFolderMenuAction(_:)),
+            isEnabled: true
+        ))
+        menu.addItem(makeMenuItem(
+            title: "Refresh",
+            action: #selector(handleRefreshMenuAction(_:)),
+            isEnabled: true
+        ))
+        return menu
+    }
+
+    private func makeMenuItem(
+        title: String,
+        action: Selector,
+        isEnabled: Bool
+    ) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        item.isEnabled = isEnabled
+        return item
+    }
+
+    private func preferredTransferOperation(for draggingInfo: NSDraggingInfo) -> FileTransferOperation {
+        preferredDragOperation(for: draggingInfo) == .copy ? .copy : .move
+    }
+
+    private func preferredDragOperation(for draggingInfo: NSDraggingInfo) -> NSDragOperation {
+        if NSApp.currentEvent?.modifierFlags.contains(.option) == true {
+            return .copy
+        }
+
+        let mask = draggingInfo.draggingSourceOperationMask
+        return mask.contains(.copy) && !mask.contains(.move) ? .copy : .move
     }
 }

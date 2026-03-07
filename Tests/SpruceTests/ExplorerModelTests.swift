@@ -178,6 +178,114 @@ struct ExplorerModelTests {
     }
 
     @Test
+    func copyPasteKeepsPendingTransferAndCopiesIntoDestinationFolder() throws {
+        try withTemporaryDirectory { directoryURL in
+            let sourceURL = directoryURL.appendingPathComponent("source", isDirectory: true)
+            let destinationURL = directoryURL.appendingPathComponent("destination", isDirectory: true)
+            try FileManager.default.createDirectory(
+                at: sourceURL,
+                withIntermediateDirectories: true,
+                attributes: nil
+            )
+            try FileManager.default.createDirectory(
+                at: destinationURL,
+                withIntermediateDirectories: true,
+                attributes: nil
+            )
+            try makeFile(named: "alpha.txt", in: sourceURL)
+
+            let model = ExplorerModel(launchURL: sourceURL)
+            let alphaIndex = try #require(
+                model.displayedItems.firstIndex { $0.name == "alpha.txt" }
+            )
+
+            model.selectItems(at: IndexSet(integer: alphaIndex))
+            model.copySelection()
+            model.selectTreeNode(destinationURL)
+            model.pasteIntoCurrentDirectory()
+
+            #expect(model.currentDirectory == destinationURL.standardizedFileURL)
+            #expect(model.canPaste == true)
+            #expect(model.displayedItems.map(\.name) == ["alpha.txt"])
+            #expect(
+                FileManager.default.fileExists(
+                    atPath: destinationURL.appendingPathComponent("alpha.txt").path
+                )
+            )
+            #expect(
+                FileManager.default.fileExists(
+                    atPath: sourceURL.appendingPathComponent("alpha.txt").path
+                )
+            )
+        }
+    }
+
+    @Test
+    func cutPasteClearsPendingTransferAndMovesIntoDestinationFolder() throws {
+        try withTemporaryDirectory { directoryURL in
+            let sourceURL = directoryURL.appendingPathComponent("source", isDirectory: true)
+            let destinationURL = directoryURL.appendingPathComponent("destination", isDirectory: true)
+            try FileManager.default.createDirectory(
+                at: sourceURL,
+                withIntermediateDirectories: true,
+                attributes: nil
+            )
+            try FileManager.default.createDirectory(
+                at: destinationURL,
+                withIntermediateDirectories: true,
+                attributes: nil
+            )
+            try makeFile(named: "alpha.txt", in: sourceURL)
+
+            let model = ExplorerModel(launchURL: sourceURL)
+            let alphaIndex = try #require(
+                model.displayedItems.firstIndex { $0.name == "alpha.txt" }
+            )
+
+            model.selectItems(at: IndexSet(integer: alphaIndex))
+            model.cutSelection()
+            model.selectTreeNode(destinationURL)
+            model.pasteIntoCurrentDirectory()
+
+            #expect(model.canPaste == false)
+            #expect(model.displayedItems.map(\.name) == ["alpha.txt"])
+            #expect(
+                FileManager.default.fileExists(
+                    atPath: destinationURL.appendingPathComponent("alpha.txt").path
+                )
+            )
+            #expect(
+                FileManager.default.fileExists(
+                    atPath: sourceURL.appendingPathComponent("alpha.txt").path
+                ) == false
+            )
+        }
+    }
+
+    @Test
+    func nonFolderDropTargetsResolveToCurrentDirectory() throws {
+        try withTemporaryDirectory { directoryURL in
+            try makeDirectory(named: "child", in: directoryURL)
+            try makeFile(named: "alpha.txt", in: directoryURL)
+
+            let model = ExplorerModel(launchURL: directoryURL)
+            let folderIndex = try #require(
+                model.displayedItems.firstIndex { $0.name == "child" }
+            )
+            let fileIndex = try #require(
+                model.displayedItems.firstIndex { $0.name == "alpha.txt" }
+            )
+
+            #expect(
+                model.resolvedTableDropDestinationDirectory(for: folderIndex) ==
+                    directoryURL.appendingPathComponent("child", isDirectory: true).standardizedFileURL
+            )
+            #expect(model.resolvedTableDropDestinationDirectory(for: fileIndex) == directoryURL.standardizedFileURL)
+            #expect(model.resolvedTableDropDestinationDirectory(for: nil) == directoryURL.standardizedFileURL)
+        }
+    }
+
+    @Test
     func homeNavigationUsesConfiguredHomeDirectory() throws {
         try withTemporaryDirectory { directoryURL in
             let homeURL = directoryURL.appendingPathComponent("home", isDirectory: true)
