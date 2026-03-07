@@ -9,13 +9,9 @@ struct ExplorerView: View {
                 SidebarOutlineView(model: model)
                     .frame(minWidth: 220)
             } detail: {
-                VStack(spacing: 0) {
-                    locationBar
-                    Divider()
-                    ZStack {
-                        FileTableView(model: model)
-                        overlayView
-                    }
+                ZStack {
+                    FileTableView(model: model)
+                    overlayView
                 }
             }
             .navigationSplitViewStyle(.balanced)
@@ -40,24 +36,17 @@ struct ExplorerView: View {
             }
 
             ToolbarItem(placement: .principal) {
-                TextField("Filter current folder", text: $model.filterText)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(minWidth: 240)
+                filterField
             }
         }
     }
 
-    private var locationBar: some View {
-        HStack(spacing: 12) {
-            Text(model.currentDirectory.path)
-                .font(.system(.body, design: .monospaced))
-                .lineLimit(1)
-
-            Spacer()
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(.bar)
+    private var filterField: some View {
+        ToolbarFilterField(
+            text: $model.filterText,
+            focusRequest: model.filterFocusRequest
+        )
+            .frame(minWidth: 240)
     }
 
     @ViewBuilder

@@ -213,6 +213,8 @@ final class ExplorerModel: ObservableObject {
     @Published private(set) var statusText = ""
     @Published private(set) var noticeText: String?
     @Published private(set) var expandedPaths: Set<String> = ["/"]
+    @Published private(set) var sidebarRevealRequest = UUID()
+    @Published private(set) var filterFocusRequest = UUID()
 
     private let fileSystem: FileSystemService
     private var allItems: [FileItem] = []
@@ -232,7 +234,7 @@ final class ExplorerModel: ObservableObject {
 
         loadChildren(of: rootNode)
         ensurePathVisibleInTree(currentDirectory)
-        openDirectory(currentDirectory)
+        openDirectory(currentDirectory, revealInSidebar: true)
     }
 
     @discardableResult
@@ -281,7 +283,7 @@ final class ExplorerModel: ObservableObject {
             return
         }
 
-        openDirectory(url)
+        openDirectory(url, revealInSidebar: false)
     }
 
     func selectItems(at indexes: IndexSet) {
@@ -307,7 +309,7 @@ final class ExplorerModel: ObservableObject {
 
     func open(item: FileItem) {
         if item.isDirectory {
-            openDirectory(item.url)
+            openDirectory(item.url, revealInSidebar: true)
             return
         }
 
@@ -319,7 +321,7 @@ final class ExplorerModel: ObservableObject {
             return
         }
 
-        openDirectory(currentDirectory.deletingLastPathComponent())
+        openDirectory(currentDirectory.deletingLastPathComponent(), revealInSidebar: true)
     }
 
     func refreshCurrentDirectory() {
@@ -342,13 +344,24 @@ final class ExplorerModel: ObservableObject {
         }
     }
 
-    private func openDirectory(_ url: URL) {
+    func requestFilterFocus() {
+        if ToolbarFilterFocusController.shared.focusCurrentField() {
+            return
+        }
+
+        filterFocusRequest = UUID()
+    }
+
+    private func openDirectory(_ url: URL, revealInSidebar: Bool = false) {
         currentDirectory = url.standardizedFileURL
         selectedTreePath = currentDirectory.path
         if !selectedItemPaths.isEmpty {
             selectedItemPaths = []
         }
         ensurePathVisibleInTree(currentDirectory)
+        if revealInSidebar {
+            sidebarRevealRequest = UUID()
+        }
         reloadCurrentDirectoryContents()
     }
 
@@ -427,12 +440,15 @@ final class ExplorerModel: ObservableObject {
 
         let selectedItems = displayedItems.filter { selectedItemPaths.contains($0.url.path) }
         let totalSize = selectedItems.compactMap(\.size).reduce(0, +)
-        let sizeDescription = ByteCountFormatter.string(
-            fromByteCount: totalSize,
-            countStyle: .file
-        )
-
-        statusText = "\(selectedItems.count) selected, \(sizeDescription)"
+        if totalSize > 0 {
+            let sizeDescription = ByteCountFormatter.string(
+                fromByteCount: totalSize,
+                countStyle: .file
+            )
+            statusText = "\(selectedItems.count) selected, \(sizeDescription)"
+        } else {
+            statusText = "\(selectedItems.count) selected"
+        }
     }
 
     private func ensurePathVisibleInTree(_ url: URL) {

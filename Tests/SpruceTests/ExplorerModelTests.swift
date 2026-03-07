@@ -45,6 +45,20 @@ final class ExplorerModelTests: XCTestCase {
         )
     }
 
+    func testZeroByteSelectionOmitsSizeDescription() throws {
+        let directoryURL = try makeTemporaryDirectory()
+        try makeFile(named: "empty.txt", in: directoryURL, contents: Data())
+
+        let model = ExplorerModel(launchURL: directoryURL)
+        let index = try XCTUnwrap(
+            model.displayedItems.firstIndex { $0.name == "empty.txt" }
+        )
+
+        model.selectItems(at: IndexSet(integer: index))
+
+        XCTAssertEqual(model.statusText, "1 selected")
+    }
+
     private func makeTemporaryDirectory() throws -> URL {
         let directoryURL = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -59,10 +73,9 @@ final class ExplorerModelTests: XCTestCase {
         return directoryURL
     }
 
-    private func makeFile(named name: String, in directoryURL: URL) throws {
+    private func makeFile(named name: String, in directoryURL: URL, contents: Data = Data("test".utf8)) throws {
         let fileURL = directoryURL.appendingPathComponent(name)
-        let data = Data("test".utf8)
-        XCTAssertTrue(FileManager.default.createFile(atPath: fileURL.path, contents: data))
+        XCTAssertTrue(FileManager.default.createFile(atPath: fileURL.path, contents: contents))
     }
 
     private func makeDirectory(named name: String, in directoryURL: URL) throws {

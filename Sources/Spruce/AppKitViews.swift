@@ -37,6 +37,7 @@ struct SidebarOutlineView: NSViewRepresentable {
         context.coordinator.outlineView?.reloadData()
         context.coordinator.restoreExpansion()
         context.coordinator.selectCurrentPath()
+        context.coordinator.revealCurrentPathIfNeeded()
     }
 }
 
@@ -46,6 +47,7 @@ final class SidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOutlineView
     weak var outlineView: NSOutlineView?
     private var isApplyingSelection = false
     private var isProgrammaticTreeUpdate = false
+    private var lastHandledRevealRequest = UUID()
 
     init(model: ExplorerModel) {
         self.model = model
@@ -191,6 +193,30 @@ final class SidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOutlineView
         }
     }
 
+    func revealCurrentPathIfNeeded() {
+        guard let outlineView else {
+            return
+        }
+
+        let revealRequest = model.sidebarRevealRequest
+        guard revealRequest != lastHandledRevealRequest else {
+            return
+        }
+
+        lastHandledRevealRequest = revealRequest
+
+        guard let targetPath = model.selectedTreePath else {
+            return
+        }
+
+        let row = row(for: targetPath, in: outlineView)
+        guard row >= 0 else {
+            return
+        }
+
+        centerRow(row, in: outlineView)
+    }
+
     private func expandChildren(of node: FolderNode, in outlineView: NSOutlineView) {
         guard model.expandedPaths.contains(node.url.path) else {
             return
@@ -221,6 +247,129 @@ final class SidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOutlineView
         }
 
         return -1
+    }
+
+    private func centerRow(_ row: Int, in outlineView: NSOutlineView) {
+        guard let scrollView = outlineView.enclosingScrollView else {
+            outlineView.scrollRowToVisible(row)
+            return
+        }
+
+        let rowRect = outlineView.rect(ofRow: row)
+        guard !rowRect.isEmpty else {
+            return
+        }
+
+        let contentView = scrollView.contentView
+        let visibleRect = contentView.documentVisibleRect
+        let targetY = rowRect.midY - (visibleRect.height / 2)
+        let maxY = max(0, outlineView.bounds.height - visibleRect.height)
+        let clampedY = min(max(targetY, 0), maxY)
+
+        contentView.scroll(to: NSPoint(x: visibleRect.origin.x, y: clampedY))
+        scrollView.reflectScrolledClipView(contentView)
+    }
+}
+
+@MainActor
+final class ToolbarFilterFocusController {
+    static let shared = ToolbarFilterFocusController()
+
+    weak var searchField: NSSearchField?
+
+    func register(_ searchField: NSSearchField) {
+        self.searchField = searchField
+    }
+
+    func unregister(_ searchField: NSSearchField) {
+        guard self.searchField === searchField else {
+            return
+        }
+
+        self.searchField = nil
+    }
+
+    @discardableResult
+    func focusCurrentField() -> Bool {
+        guard let searchField,
+              let window = searchField.window else {
+            return false
+        }
+
+        window.makeFirstResponder(searchField)
+        searchField.selectText(nil)
+        return true
+    }
+}
+
+struct ToolbarFilterField: NSViewRepresentable {
+    @Binding var text: String
+    let focusRequest: UUID
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(text: $text, focusRequest: focusRequest)
+    }
+
+    func makeNSView(context: Context) -> NSSearchField {
+        let searchField = NSSearchField(frame: NSRect(x: 0, y: 0, width: 260, height: 0))
+        searchField.delegate = context.coordinator
+        searchField.placeholderString = "Filter current folder"
+        searchField.sendsSearchStringImmediately = true
+        searchField.stringValue = text
+        ToolbarFilterFocusController.shared.register(searchField)
+        return searchField
+    }
+
+    func updateNSView(_ searchField: NSSearchField, context: Context) {
+        context.coordinator.text = $text
+        ToolbarFilterFocusController.shared.register(searchField)
+
+        if searchField.stringValue != text {
+            searchField.stringValue = text
+        }
+
+        context.coordinator.focusIfNeeded(searchField, for: focusRequest)
+    }
+
+    static func dismantleNSView(_ searchField: NSSearchField, coordinator: Coordinator) {
+        ToolbarFilterFocusController.shared.unregister(searchField)
+    }
+
+    final class Coordinator: NSObject, NSSearchFieldDelegate {
+        var text: Binding<String>
+        private var lastHandledFocusRequest: UUID
+
+        init(text: Binding<String>, focusRequest: UUID) {
+            self.text = text
+            self.lastHandledFocusRequest = focusRequest
+        }
+
+        func controlTextDidChange(_ notification: Notification) {
+            guard let searchField = notification.object as? NSSearchField else {
+                return
+            }
+
+            if text.wrappedValue != searchField.stringValue {
+                text.wrappedValue = searchField.stringValue
+            }
+        }
+
+        func focusIfNeeded(_ searchField: NSSearchField, for request: UUID) {
+            guard request != lastHandledFocusRequest else {
+                return
+            }
+
+            lastHandledFocusRequest = request
+
+            DispatchQueue.main.async {
+                guard searchField.window != nil else {
+                    return
+                }
+
+                searchField.window?.makeFirstResponder(searchField)
+                searchField.selectText(nil)
+            }
+        }
     }
 }
 

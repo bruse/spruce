@@ -28,6 +28,11 @@ struct SpruceCommands: Commands {
 
     var body: some Commands {
         CommandGroup(after: .toolbar) {
+            Button("Focus Filter") {
+                model.requestFilterFocus()
+            }
+            .keyboardShortcut("f", modifiers: [.command])
+
             Divider()
             Toggle("Show hidden files", isOn: $model.showsHiddenFiles)
         }
