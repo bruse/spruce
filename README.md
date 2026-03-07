@@ -20,6 +20,18 @@ Pass a launch path to open there instead of `~`:
 
 This assembles `dist/Spruce.app` and signs it without sandbox entitlements, so the app navigates the real filesystem directly.
 
+## User Install
+
+`./scripts/install-user.sh`
+
+This builds the app, installs `Spruce.app` into `~/Applications`, and installs a `spruce` launcher into `~/.local/bin` for the current user.
+
+If `~/.local/bin` is not already in your shell `PATH`, add it in your shell profile.
+
+Remove the user-local install with:
+
+`./scripts/uninstall-user.sh`
+
 ## Current State
 
 The first implementation includes:
