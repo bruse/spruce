@@ -1,35 +1,39 @@
-import XCTest
+import Foundation
+import Testing
 @testable import Spruce
 
-final class LaunchTargetTests: XCTestCase {
-    func testDefaultsToHomeDirectoryWithoutArguments() {
+@Suite
+struct LaunchTargetTests {
+    @Test
+    func defaultsToHomeDirectoryWithoutArguments() {
         let url = LaunchTarget.resolve(
             arguments: ["Spruce"],
             workingDirectory: "/tmp",
             homeDirectory: "/Users/tester"
         )
 
-        XCTAssertEqual(url.path, "/Users/tester")
+        #expect(url.path == "/Users/tester")
     }
 
-    func testUsesAbsoluteArgumentWhenProvided() {
+    @Test
+    func usesAbsoluteArgumentWhenProvided() {
         let url = LaunchTarget.resolve(
             arguments: ["Spruce", "/var/log"],
             workingDirectory: "/tmp",
             homeDirectory: "/Users/tester"
         )
 
-        XCTAssertEqual(url.path, "/var/log")
+        #expect(url.path == "/var/log")
     }
 
-    func testResolvesRelativeArgumentAgainstWorkingDirectory() {
+    @Test
+    func resolvesRelativeArgumentAgainstWorkingDirectory() {
         let url = LaunchTarget.resolve(
             arguments: ["Spruce", "Documents"],
             workingDirectory: "/Users/tester",
             homeDirectory: "/Users/tester"
         )
 
-        XCTAssertEqual(url.path, "/Users/tester/Documents")
+        #expect(url.path == "/Users/tester/Documents")
     }
 }
-

@@ -1,9 +1,11 @@
 import Foundation
-import XCTest
+import Testing
 @testable import Spruce
 
-final class FileItemSorterTests: XCTestCase {
-    func testDirectoriesSortAheadOfFiles() {
+@Suite
+struct FileItemSorterTests {
+    @Test
+    func directoriesSortAheadOfFiles() {
         let items = [
             FileItem(
                 url: URL(fileURLWithPath: "/tmp/file.txt"),
@@ -25,10 +27,11 @@ final class FileItemSorterTests: XCTestCase {
 
         let sorted = FileItemSorter.sort(items, column: .name, ascending: true)
 
-        XCTAssertEqual(sorted.map(\.name), ["folder", "file.txt"])
+        #expect(sorted.map(\.name) == ["folder", "file.txt"])
     }
 
-    func testNameSortingUsesLocalizedStandardCompare() {
+    @Test
+    func nameSortingUsesLocalizedStandardCompare() {
         let items = [
             FileItem(
                 url: URL(fileURLWithPath: "/tmp/File 10"),
@@ -50,6 +53,6 @@ final class FileItemSorterTests: XCTestCase {
 
         let sorted = FileItemSorter.sort(items, column: .name, ascending: true)
 
-        XCTAssertEqual(sorted.map(\.name), ["File 2", "File 10"])
+        #expect(sorted.map(\.name) == ["File 2", "File 10"])
     }
 }

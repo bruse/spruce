@@ -8,7 +8,7 @@ Spruce is a command-line-built macOS file manager with a `/`-rooted explorer mod
 
 `swift run Spruce`
 
-`swift test`
+`swift test --disable-xctest`
 
 Pass a launch path to open there instead of `~`:
 
