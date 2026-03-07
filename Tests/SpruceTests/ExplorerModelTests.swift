@@ -59,6 +59,96 @@ final class ExplorerModelTests: XCTestCase {
         XCTAssertEqual(model.statusText, "1 selected")
     }
 
+    func testRestoreFilterSessionRestoresFilterAndSelection() throws {
+        let directoryURL = try makeTemporaryDirectory()
+        try makeFile(named: "alpha.txt", in: directoryURL)
+        try makeFile(named: "beta.txt", in: directoryURL)
+
+        let model = ExplorerModel(launchURL: directoryURL)
+        let alphaIndex = try XCTUnwrap(
+            model.displayedItems.firstIndex { $0.name == "alpha.txt" }
+        )
+
+        model.selectItems(at: IndexSet(integer: alphaIndex))
+        model.filterText = "alpha"
+        model.beginFilterSession(returnFocusTo: .fileList)
+
+        model.filterText = "beta"
+
+        let restoration = model.restoreFilterSession()
+
+        XCTAssertTrue(restoration.didRestore)
+        XCTAssertEqual(restoration.focusTarget, .fileList)
+        XCTAssertEqual(model.filterText, "alpha")
+        XCTAssertEqual(
+            model.selectedItemPaths,
+            Set(model.displayedItems.map(\.url.path))
+        )
+    }
+
+    func testNavigatingToNewFolderClearsFilter() throws {
+        let directoryURL = try makeTemporaryDirectory()
+        try makeFile(named: "root-only.txt", in: directoryURL)
+        try makeDirectory(named: "child", in: directoryURL)
+        try makeFile(
+            named: "inside.txt",
+            in: directoryURL.appendingPathComponent("child", isDirectory: true)
+        )
+
+        let model = ExplorerModel(launchURL: directoryURL)
+        let childURL = directoryURL.appendingPathComponent("child", isDirectory: true)
+
+        model.filterText = "root-only"
+
+        model.selectTreeNode(childURL)
+
+        XCTAssertEqual(model.currentDirectory, childURL.standardizedFileURL)
+        XCTAssertEqual(model.currentDirectoryDisplayName, "child")
+        XCTAssertEqual(model.filterText, "")
+        XCTAssertEqual(model.displayedItems.map(\.name), ["inside.txt"])
+    }
+
+    func testDisplayNameUsesFolderNameAndRootSlash() {
+        XCTAssertEqual(URL(fileURLWithPath: "/").spruceDisplayName, "/")
+        XCTAssertEqual(URL(fileURLWithPath: "/Users/tester/Documents").spruceDisplayName, "Documents")
+    }
+
+    func testRefreshingCurrentFolderKeepsFilter() throws {
+        let directoryURL = try makeTemporaryDirectory()
+        try makeFile(named: "alpha.txt", in: directoryURL)
+        try makeFile(named: "beta.txt", in: directoryURL)
+
+        let model = ExplorerModel(launchURL: directoryURL)
+
+        model.filterText = "alpha"
+
+        model.refreshCurrentDirectory()
+
+        XCTAssertEqual(model.filterText, "alpha")
+        XCTAssertEqual(model.displayedItems.map(\.name), ["alpha.txt"])
+    }
+
+    func testOpenDisplayedItemNavigatesIntoSelectedFolder() throws {
+        let directoryURL = try makeTemporaryDirectory()
+        try makeDirectory(named: "child", in: directoryURL)
+        try makeFile(
+            named: "inside.txt",
+            in: directoryURL.appendingPathComponent("child", isDirectory: true)
+        )
+
+        let model = ExplorerModel(launchURL: directoryURL)
+        let childIndex = try XCTUnwrap(
+            model.displayedItems.firstIndex { $0.name == "child" }
+        )
+
+        XCTAssertTrue(model.openDisplayedItem(at: childIndex))
+        XCTAssertEqual(
+            model.currentDirectory,
+            directoryURL.appendingPathComponent("child", isDirectory: true).standardizedFileURL
+        )
+        XCTAssertEqual(model.displayedItems.map(\.name), ["inside.txt"])
+    }
+
     private func makeTemporaryDirectory() throws -> URL {
         let directoryURL = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)

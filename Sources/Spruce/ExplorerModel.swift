@@ -14,6 +14,11 @@ enum FileSortColumn: String {
     case size
 }
 
+enum ExplorerFocusTarget: Equatable {
+    case sidebar
+    case fileList
+}
+
 struct LaunchTarget {
     static func resolve(
         arguments: [String],
@@ -53,6 +58,13 @@ struct FileItem: Identifiable, Hashable {
     }
 }
 
+extension URL {
+    var spruceDisplayName: String {
+        let name = lastPathComponent
+        return name.isEmpty ? path : name
+    }
+}
+
 final class FolderNode: NSObject {
     let url: URL
     let displayName: String
@@ -75,8 +87,7 @@ final class FolderNode: NSObject {
     }
 
     private static func defaultDisplayName(for url: URL) -> String {
-        let name = url.lastPathComponent
-        return name.isEmpty ? url.path : name
+        url.spruceDisplayName
     }
 }
 
@@ -190,6 +201,13 @@ struct FileSystemService {
 
 @MainActor
 final class ExplorerModel: ObservableObject {
+    private struct FilterSessionSnapshot {
+        let focusTarget: ExplorerFocusTarget?
+        let filterText: String
+        let selectedTreePath: String?
+        let selectedItemPaths: Set<String>
+    }
+
     @Published private(set) var rootNode: FolderNode
     @Published private(set) var currentDirectory: URL
     @Published private(set) var displayedItems: [FileItem] = []
@@ -218,6 +236,7 @@ final class ExplorerModel: ObservableObject {
 
     private let fileSystem: FileSystemService
     private var allItems: [FileItem] = []
+    private var filterSessionSnapshot: FilterSessionSnapshot?
 
     init(
         launchURL: URL,
@@ -235,6 +254,10 @@ final class ExplorerModel: ObservableObject {
         loadChildren(of: rootNode)
         ensurePathVisibleInTree(currentDirectory)
         openDirectory(currentDirectory, revealInSidebar: true)
+    }
+
+    var currentDirectoryDisplayName: String {
+        currentDirectory.spruceDisplayName
     }
 
     @discardableResult
@@ -298,13 +321,24 @@ final class ExplorerModel: ObservableObject {
         }
     }
 
-    func openSelectedItem() {
-        guard let path = selectedItemPaths.first,
-              let item = displayedItems.first(where: { $0.url.path == path }) else {
-            return
+    @discardableResult
+    func openSelectedItem() -> Bool {
+        guard let item = displayedItems.first(where: { selectedItemPaths.contains($0.url.path) }) else {
+            return false
         }
 
         open(item: item)
+        return true
+    }
+
+    @discardableResult
+    func openDisplayedItem(at index: Int) -> Bool {
+        guard displayedItems.indices.contains(index) else {
+            return false
+        }
+
+        open(item: displayedItems[index])
+        return true
     }
 
     func open(item: FileItem) {
@@ -352,8 +386,60 @@ final class ExplorerModel: ObservableObject {
         filterFocusRequest = UUID()
     }
 
+    func beginFilterSession(returnFocusTo focusTarget: ExplorerFocusTarget?) {
+        guard filterSessionSnapshot == nil else {
+            return
+        }
+
+        filterSessionSnapshot = FilterSessionSnapshot(
+            focusTarget: focusTarget,
+            filterText: filterText,
+            selectedTreePath: selectedTreePath,
+            selectedItemPaths: selectedItemPaths
+        )
+    }
+
+    func endFilterSession() {
+        filterSessionSnapshot = nil
+    }
+
+    func restoreFilterSession() -> (didRestore: Bool, focusTarget: ExplorerFocusTarget?) {
+        guard let snapshot = filterSessionSnapshot else {
+            return (false, nil)
+        }
+
+        filterSessionSnapshot = nil
+
+        if filterText != snapshot.filterText {
+            filterText = snapshot.filterText
+        }
+
+        if selectedTreePath != snapshot.selectedTreePath {
+            selectedTreePath = snapshot.selectedTreePath
+        }
+
+        let visiblePaths = Set(displayedItems.map(\.url.path))
+        let restoredSelection = snapshot.selectedItemPaths.intersection(visiblePaths)
+
+        if selectedItemPaths != restoredSelection {
+            selectedItemPaths = restoredSelection
+        }
+
+        return (true, snapshot.focusTarget)
+    }
+
     private func openDirectory(_ url: URL, revealInSidebar: Bool = false) {
-        currentDirectory = url.standardizedFileURL
+        let nextDirectory = url.standardizedFileURL
+        let didChangeDirectory = currentDirectory.path != nextDirectory.path
+
+        if didChangeDirectory {
+            endFilterSession()
+            if !filterText.isEmpty {
+                filterText = ""
+            }
+        }
+
+        currentDirectory = nextDirectory
         selectedTreePath = currentDirectory.path
         if !selectedItemPaths.isEmpty {
             selectedItemPaths = []

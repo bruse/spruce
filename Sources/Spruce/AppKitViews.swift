@@ -1,6 +1,93 @@
 import AppKit
 import SwiftUI
 
+final class WindowTitleObserverView: NSView {
+    var onUpdateWindow: ((NSWindow?) -> Void)?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        DispatchQueue.main.async { [weak self] in
+            self?.onUpdateWindow?(self?.window)
+        }
+    }
+
+    func updateWindow() {
+        DispatchQueue.main.async { [weak self] in
+            self?.onUpdateWindow?(self?.window)
+        }
+    }
+}
+
+struct WindowTitleObserver: NSViewRepresentable {
+    let title: String
+
+    func makeNSView(context: Context) -> WindowTitleObserverView {
+        let view = WindowTitleObserverView()
+        view.onUpdateWindow = { window in
+            guard let window, window.title != title else {
+                return
+            }
+
+            window.title = title
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: WindowTitleObserverView, context: Context) {
+        nsView.onUpdateWindow = { window in
+            guard let window, window.title != title else {
+                return
+            }
+
+            window.title = title
+        }
+        nsView.updateWindow()
+    }
+}
+
+@MainActor
+final class SidebarFocusController {
+    static let shared = SidebarFocusController()
+
+    weak var outlineView: NSOutlineView?
+
+    func register(_ outlineView: NSOutlineView) {
+        self.outlineView = outlineView
+    }
+
+    func unregister(_ outlineView: NSOutlineView) {
+        guard self.outlineView === outlineView else {
+            return
+        }
+
+        self.outlineView = nil
+    }
+
+    func contains(_ responder: NSResponder?) -> Bool {
+        guard let outlineView else {
+            return false
+        }
+
+        return responder === outlineView
+    }
+
+    @discardableResult
+    func focusCurrentOutline() -> Bool {
+        guard let outlineView,
+              let window = outlineView.window else {
+            return false
+        }
+
+        let selectedRow = outlineView.selectedRow
+        if selectedRow >= 0 {
+            outlineView.scrollRowToVisible(selectedRow)
+        }
+
+        window.makeFirstResponder(outlineView)
+        return true
+    }
+}
+
 struct SidebarOutlineView: NSViewRepresentable {
     @ObservedObject var model: ExplorerModel
 
@@ -27,17 +114,27 @@ struct SidebarOutlineView: NSViewRepresentable {
         scrollView.documentView = outlineView
 
         context.coordinator.outlineView = outlineView
+        SidebarFocusController.shared.register(outlineView)
         return scrollView
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.model = model
+        if let outlineView = context.coordinator.outlineView {
+            SidebarFocusController.shared.register(outlineView)
+        }
         context.coordinator.beginProgrammaticUpdate()
         defer { context.coordinator.endProgrammaticUpdate() }
         context.coordinator.outlineView?.reloadData()
         context.coordinator.restoreExpansion()
         context.coordinator.selectCurrentPath()
         context.coordinator.revealCurrentPathIfNeeded()
+    }
+
+    static func dismantleNSView(_ scrollView: NSScrollView, coordinator: SidebarCoordinator) {
+        if let outlineView = coordinator.outlineView {
+            SidebarFocusController.shared.unregister(outlineView)
+        }
     }
 }
 
@@ -302,26 +399,119 @@ final class ToolbarFilterFocusController {
     }
 }
 
+@MainActor
+final class FileTableFocusController {
+    enum EmptySelectionBehavior {
+        case preserve
+        case selectFirstRow
+    }
+
+    static let shared = FileTableFocusController()
+
+    weak var tableView: NSTableView?
+
+    func register(_ tableView: NSTableView) {
+        self.tableView = tableView
+    }
+
+    func unregister(_ tableView: NSTableView) {
+        guard self.tableView === tableView else {
+            return
+        }
+
+        self.tableView = nil
+    }
+
+    func contains(_ responder: NSResponder?) -> Bool {
+        guard let tableView else {
+            return false
+        }
+
+        return responder === tableView
+    }
+
+    @discardableResult
+    func focusCurrentTable(
+        emptySelectionBehavior: EmptySelectionBehavior = .preserve
+    ) -> Bool {
+        guard let tableView,
+              let window = tableView.window else {
+            return false
+        }
+
+        if tableView.selectedRow == -1,
+           emptySelectionBehavior == .selectFirstRow,
+           tableView.numberOfRows > 0 {
+            tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        }
+
+        let selectedRow = tableView.selectedRow
+        if selectedRow >= 0 {
+            tableView.scrollRowToVisible(selectedRow)
+        }
+
+        window.makeFirstResponder(tableView)
+        return true
+    }
+}
+
+@MainActor
+private final class FilterSearchField: NSSearchField {
+    var onBeginFilterSession: ((NSResponder?) -> Void)?
+    var onEndFilterSession: (() -> Void)?
+    private var hasActiveSession = false
+
+    override func becomeFirstResponder() -> Bool {
+        let previousResponder = hasActiveSession ? nil : window?.firstResponder
+
+        let didBecomeFirstResponder = super.becomeFirstResponder()
+        if didBecomeFirstResponder, !hasActiveSession {
+            onBeginFilterSession?(previousResponder)
+            hasActiveSession = true
+        }
+
+        return didBecomeFirstResponder
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let didResignFirstResponder = super.resignFirstResponder()
+        if didResignFirstResponder {
+            hasActiveSession = false
+            onEndFilterSession?()
+        }
+
+        return didResignFirstResponder
+    }
+}
+
 struct ToolbarFilterField: NSViewRepresentable {
     @Binding var text: String
     let focusRequest: UUID
+    let model: ExplorerModel
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(text: $text, focusRequest: focusRequest)
+        Coordinator(text: $text, focusRequest: focusRequest, model: model)
     }
 
     func makeNSView(context: Context) -> NSSearchField {
-        let searchField = NSSearchField(frame: NSRect(x: 0, y: 0, width: 260, height: 0))
+        let searchField = FilterSearchField(frame: NSRect(x: 0, y: 0, width: 260, height: 0))
         searchField.delegate = context.coordinator
         searchField.placeholderString = "Filter current folder"
         searchField.sendsSearchStringImmediately = true
         searchField.stringValue = text
+        searchField.onBeginFilterSession = { previousResponder in
+            context.coordinator.beginFilterSession(from: previousResponder)
+        }
+        searchField.onEndFilterSession = {
+            context.coordinator.endFilterSession()
+        }
         ToolbarFilterFocusController.shared.register(searchField)
         return searchField
     }
 
     func updateNSView(_ searchField: NSSearchField, context: Context) {
         context.coordinator.text = $text
+        context.coordinator.model = model
         ToolbarFilterFocusController.shared.register(searchField)
 
         if searchField.stringValue != text {
@@ -335,12 +525,15 @@ struct ToolbarFilterField: NSViewRepresentable {
         ToolbarFilterFocusController.shared.unregister(searchField)
     }
 
+    @MainActor
     final class Coordinator: NSObject, NSSearchFieldDelegate {
         var text: Binding<String>
+        var model: ExplorerModel
         private var lastHandledFocusRequest: UUID
 
-        init(text: Binding<String>, focusRequest: UUID) {
+        init(text: Binding<String>, focusRequest: UUID, model: ExplorerModel) {
             self.text = text
+            self.model = model
             self.lastHandledFocusRequest = focusRequest
         }
 
@@ -352,6 +545,34 @@ struct ToolbarFilterField: NSViewRepresentable {
             if text.wrappedValue != searchField.stringValue {
                 text.wrappedValue = searchField.stringValue
             }
+        }
+
+        func control(
+            _ control: NSControl,
+            textView: NSTextView,
+            doCommandBy commandSelector: Selector
+        ) -> Bool {
+            _ = control
+            _ = textView
+
+            if commandSelector == #selector(NSResponder.insertTab(_:)) {
+                model.endFilterSession()
+                return FileTableFocusController.shared.focusCurrentTable(
+                    emptySelectionBehavior: .selectFirstRow
+                )
+            }
+
+            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                let restoration = model.restoreFilterSession()
+                guard restoration.didRestore else {
+                    return false
+                }
+
+                _ = restoreFocus(to: restoration.focusTarget)
+                return true
+            }
+
+            return false
         }
 
         func focusIfNeeded(_ searchField: NSSearchField, for request: UUID) {
@@ -370,6 +591,60 @@ struct ToolbarFilterField: NSViewRepresentable {
                 searchField.selectText(nil)
             }
         }
+
+        func beginFilterSession(from previousResponder: NSResponder?) {
+            model.beginFilterSession(returnFocusTo: focusTarget(for: previousResponder))
+        }
+
+        func endFilterSession() {
+            model.endFilterSession()
+        }
+
+        private func focusTarget(for responder: NSResponder?) -> ExplorerFocusTarget? {
+            if FileTableFocusController.shared.contains(responder) {
+                return .fileList
+            }
+
+            if SidebarFocusController.shared.contains(responder) {
+                return .sidebar
+            }
+
+            return nil
+        }
+
+        private func restoreFocus(to focusTarget: ExplorerFocusTarget?) -> Bool {
+            switch focusTarget {
+            case .fileList:
+                return FileTableFocusController.shared.focusCurrentTable()
+            case .sidebar:
+                return SidebarFocusController.shared.focusCurrentOutline()
+            case nil:
+                return false
+            }
+        }
+    }
+}
+
+@MainActor
+private final class InteractiveFileTableView: NSTableView {
+    var onActivateSelection: (() -> Bool)?
+
+    override func keyDown(with event: NSEvent) {
+        if shouldActivateSelection(for: event),
+           onActivateSelection?() == true {
+            return
+        }
+
+        super.keyDown(with: event)
+    }
+
+    private func shouldActivateSelection(for event: NSEvent) -> Bool {
+        let relevantFlags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard relevantFlags.subtracting([.numericPad]).isEmpty else {
+            return false
+        }
+
+        return event.keyCode == 36 || event.keyCode == 76
     }
 }
 
@@ -381,7 +656,7 @@ struct FileTableView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let tableView = NSTableView()
+        let tableView = InteractiveFileTableView()
         tableView.usesAlternatingRowBackgroundColors = true
         tableView.allowsMultipleSelection = true
         tableView.focusRingType = .none
@@ -390,6 +665,9 @@ struct FileTableView: NSViewRepresentable {
         tableView.dataSource = context.coordinator
         tableView.target = context.coordinator
         tableView.doubleAction = #selector(FileTableCoordinator.handleDoubleClick(_:))
+        tableView.onActivateSelection = { [weak coordinator = context.coordinator] in
+            coordinator?.activateSelectedRow() ?? false
+        }
 
         let nameColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(FileSortColumn.name.rawValue))
         nameColumn.title = "Name"
@@ -435,14 +713,24 @@ struct FileTableView: NSViewRepresentable {
         scrollView.drawsBackground = false
 
         context.coordinator.tableView = tableView
+        FileTableFocusController.shared.register(tableView)
         return scrollView
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.model = model
+        if let tableView = context.coordinator.tableView {
+            FileTableFocusController.shared.register(tableView)
+        }
         context.coordinator.reloadDataIfNeeded()
         context.coordinator.applySelection()
         context.coordinator.applySortDescriptor()
+    }
+
+    static func dismantleNSView(_ scrollView: NSScrollView, coordinator: FileTableCoordinator) {
+        if let tableView = coordinator.tableView {
+            FileTableFocusController.shared.unregister(tableView)
+        }
     }
 }
 
@@ -587,11 +875,21 @@ final class FileTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
 
         let row = tableView.clickedRow
 
-        guard row >= 0, model.displayedItems.indices.contains(row) else {
-            return
+        _ = activateRow(row)
+    }
+
+    @discardableResult
+    func activateSelectedRow() -> Bool {
+        guard let tableView else {
+            return false
         }
 
-        model.open(item: model.displayedItems[row])
+        return activateRow(tableView.selectedRow)
+    }
+
+    @discardableResult
+    private func activateRow(_ row: Int) -> Bool {
+        model.openDisplayedItem(at: row)
     }
 
     func reloadDataIfNeeded() {

@@ -13,7 +13,7 @@ struct SpruceApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("Spruce") {
+        WindowGroup(model.currentDirectoryDisplayName) {
             ExplorerView(model: model)
                 .frame(minWidth: 960, minHeight: 640)
         }

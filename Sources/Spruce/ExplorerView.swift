@@ -19,6 +19,7 @@ struct ExplorerView: View {
             Divider()
             statusBar
         }
+        .background(WindowTitleObserver(title: model.currentDirectoryDisplayName))
         .toolbar {
             ToolbarItemGroup {
                 Button {
@@ -44,7 +45,8 @@ struct ExplorerView: View {
     private var filterField: some View {
         ToolbarFilterField(
             text: $model.filterText,
-            focusRequest: model.filterFocusRequest
+            focusRequest: model.filterFocusRequest,
+            model: model
         )
             .frame(minWidth: 240)
     }
