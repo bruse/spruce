@@ -18,7 +18,13 @@ Pass a launch path to open there instead of `~`:
 
 `./scripts/build-app.sh`
 
-This assembles `dist/Spruce.app`, compiles an app icon from `spruce.svg` when present, and signs the bundle without sandbox entitlements so the app navigates the real filesystem directly.
+This assembles `dist/Spruce.app`, copies the checked-in app icon from `Resources/AppIcon.icns` when present, and signs the bundle without sandbox entitlements so the app navigates the real filesystem directly.
+
+## Image Assets
+
+`./scripts/generate-images.sh`
+
+This regenerates the checked-in app icon assets in `Resources/` from `spruce.svg`. It writes `Resources/AppIcon.appiconset` and `Resources/AppIcon.icns`, requires `rsvg-convert` and `actool`, and is not part of the normal build or install flow.
 
 ## User Install
 
@@ -41,5 +47,3 @@ The first implementation includes:
 - `/` as the navigation root
 - `~` or explicit launch-path startup behavior
 - Direct filesystem access with normal macOS/Unix permission errors
-
-The Apple command-line tools in this environment are currently blocked by an unaccepted Xcode license, so build and runtime verification must wait until that is resolved.

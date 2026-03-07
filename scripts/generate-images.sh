@@ -4,11 +4,12 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 SOURCE_SVG="${1:-$ROOT_DIR/spruce.svg}"
-OUTPUT_DIR="${2:-$ROOT_DIR/dist/icon-build}"
+OUTPUT_DIR="${2:-$ROOT_DIR/Resources}"
+ICONSET_DIR="$OUTPUT_DIR/AppIcon.appiconset"
+ICON_PATH="$OUTPUT_DIR/AppIcon.icns"
 APP_ICON_NAME="AppIcon"
-WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/spruce-icon.XXXXXX")"
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/spruce-images.XXXXXX")"
 ASSET_CATALOG_DIR="$WORK_DIR/Assets.xcassets"
-APP_ICON_SET_DIR="$ASSET_CATALOG_DIR/$APP_ICON_NAME.appiconset"
 
 cleanup() {
     rm -rf "$WORK_DIR"
@@ -17,22 +18,24 @@ cleanup() {
 trap cleanup EXIT
 
 if ! command -v rsvg-convert >/dev/null 2>&1; then
-    echo "rsvg-convert is required to build the app icon from SVG." >&2
+    echo "rsvg-convert is required to generate app image assets from SVG." >&2
     exit 1
 fi
 
 if ! command -v actool >/dev/null 2>&1; then
-    echo "actool is required to compile the macOS asset catalog." >&2
+    echo "actool is required to package the macOS app icon." >&2
     exit 1
 fi
 
 if [[ ! -f "$SOURCE_SVG" ]]; then
-    echo "Icon source not found: $SOURCE_SVG" >&2
+    echo "Image source not found: $SOURCE_SVG" >&2
     exit 1
 fi
 
 mkdir -p "$OUTPUT_DIR"
-mkdir -p "$APP_ICON_SET_DIR"
+rm -rf "$OUTPUT_DIR/AppIcon.iconset"
+rm -rf "$ICONSET_DIR"
+mkdir -p "$ICONSET_DIR"
 
 icon_specs=(
     "16 icon_16x16.png"
@@ -55,10 +58,10 @@ for spec in "${icon_specs[@]}"; do
         --width "$size" \
         --height "$size" \
         "$SOURCE_SVG" \
-        --output "$APP_ICON_SET_DIR/$filename"
+        --output "$ICONSET_DIR/$filename"
 done
 
-cat > "$APP_ICON_SET_DIR/Contents.json" <<EOF
+cat > "$ICONSET_DIR/Contents.json" <<EOF
 {
   "images" : [
     { "filename" : "icon_16x16.png", "idiom" : "mac", "scale" : "1x", "size" : "16x16" },
@@ -79,12 +82,18 @@ cat > "$APP_ICON_SET_DIR/Contents.json" <<EOF
 }
 EOF
 
+mkdir -p "$ASSET_CATALOG_DIR"
+cp -R "$ICONSET_DIR" "$ASSET_CATALOG_DIR/$APP_ICON_NAME.appiconset"
+
+rm -f "$ICON_PATH"
 actool \
-    --compile "$OUTPUT_DIR" \
+    --compile "$WORK_DIR/output" \
     --platform macosx \
     --minimum-deployment-target 13.0 \
     --app-icon "$APP_ICON_NAME" \
     --output-partial-info-plist "$WORK_DIR/partial-info.plist" \
     "$ASSET_CATALOG_DIR" >/dev/null
 
-echo "Built app icon assets in $OUTPUT_DIR"
+cp "$WORK_DIR/output/$APP_ICON_NAME.icns" "$ICON_PATH"
+
+echo "Generated image assets in $OUTPUT_DIR"
