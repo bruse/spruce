@@ -18,7 +18,7 @@ Pass a launch path to open there instead of `~`:
 
 `./scripts/build-app.sh`
 
-This assembles `dist/Spruce.app` and signs it without sandbox entitlements, so the app navigates the real filesystem directly.
+This assembles `dist/Spruce.app`, compiles an app icon from `spruce.svg` when present, and signs the bundle without sandbox entitlements so the app navigates the real filesystem directly.
 
 ## User Install
 

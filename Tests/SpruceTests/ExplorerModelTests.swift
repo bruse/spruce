@@ -51,6 +51,43 @@ struct ExplorerModelTests {
     }
 
     @Test
+    func togglingHiddenFilesKeepsSidebarRootAnchoredAtFilesystemRoot() {
+        let launchURL = URL(fileURLWithPath: "/Users/tester/Documents", isDirectory: true)
+        let fileSystem = FileSystemService { url in
+            switch url.standardizedFileURL.path {
+            case "/":
+                return [
+                    makeDirectoryItem(at: "/Applications"),
+                    makeDirectoryItem(at: "/Users"),
+                    makeDirectoryItem(at: "/Volumes"),
+                ]
+            case "/Users":
+                return [makeDirectoryItem(at: "/Users/tester")]
+            case "/Users/tester":
+                return [makeDirectoryItem(at: "/Users/tester/Documents")]
+            case "/Users/tester/Documents":
+                return []
+            default:
+                Issue.record("Unexpected directory lookup for \(url.path)")
+                return []
+            }
+        }
+
+        let model = ExplorerModel(
+            launchURL: launchURL,
+            fileSystem: fileSystem,
+            homeDirectory: URL(fileURLWithPath: "/Users/tester", isDirectory: true)
+        )
+
+        #expect(Set(model.rootNode.children.map(\.url.path)) == Set(["/Applications", "/Users", "/Volumes"]))
+
+        model.showsHiddenFiles = true
+
+        #expect(Set(model.rootNode.children.map(\.url.path)) == Set(["/Applications", "/Users", "/Volumes"]))
+        #expect(model.rootNode.children.first?.displayName != "tester")
+    }
+
+    @Test
     func zeroByteSelectionOmitsSizeDescription() throws {
         try withTemporaryDirectory { directoryURL in
             try makeFile(named: "empty.txt", in: directoryURL, contents: Data())
@@ -141,6 +178,67 @@ struct ExplorerModelTests {
     }
 
     @Test
+    func homeNavigationUsesConfiguredHomeDirectory() throws {
+        try withTemporaryDirectory { directoryURL in
+            let homeURL = directoryURL.appendingPathComponent("home", isDirectory: true)
+            try FileManager.default.createDirectory(
+                at: homeURL,
+                withIntermediateDirectories: true,
+                attributes: nil
+            )
+
+            let model = ExplorerModel(
+                launchURL: directoryURL,
+                homeDirectory: homeURL
+            )
+
+            model.goHome()
+
+            #expect(model.currentDirectory == homeURL.standardizedFileURL)
+            #expect(model.canGoBack == true)
+            #expect(model.canGoForward == false)
+            #expect(model.isAtHomeDirectory == true)
+        }
+    }
+
+    @Test
+    func backAndForwardNavigationTraverseHistory() throws {
+        try withTemporaryDirectory { directoryURL in
+            try makeDirectory(named: "alpha", in: directoryURL)
+            try makeDirectory(named: "beta", in: directoryURL)
+
+            let alphaURL = directoryURL.appendingPathComponent("alpha", isDirectory: true)
+            let betaURL = directoryURL.appendingPathComponent("beta", isDirectory: true)
+            let model = ExplorerModel(launchURL: directoryURL)
+
+            model.selectTreeNode(alphaURL)
+            model.selectTreeNode(betaURL)
+
+            #expect(model.currentDirectory == betaURL.standardizedFileURL)
+            #expect(model.canGoBack == true)
+            #expect(model.canGoForward == false)
+
+            model.goBack()
+
+            #expect(model.currentDirectory == alphaURL.standardizedFileURL)
+            #expect(model.canGoBack == true)
+            #expect(model.canGoForward == true)
+
+            model.goBack()
+
+            #expect(model.currentDirectory == directoryURL.standardizedFileURL)
+            #expect(model.canGoBack == false)
+            #expect(model.canGoForward == true)
+
+            model.goForward()
+
+            #expect(model.currentDirectory == alphaURL.standardizedFileURL)
+            #expect(model.canGoBack == true)
+            #expect(model.canGoForward == true)
+        }
+    }
+
+    @Test
     func openDisplayedItemNavigatesIntoSelectedFolder() throws {
         try withTemporaryDirectory { directoryURL in
             try makeDirectory(named: "child", in: directoryURL)
@@ -194,6 +292,18 @@ struct ExplorerModelTests {
             at: directoryURL.appendingPathComponent(name, isDirectory: true),
             withIntermediateDirectories: true,
             attributes: nil
+        )
+    }
+
+    private func makeDirectoryItem(at path: String) -> FileItem {
+        let url = URL(fileURLWithPath: path, isDirectory: true)
+        return FileItem(
+            url: url,
+            name: url.lastPathComponent,
+            kind: "Folder",
+            isDirectory: true,
+            size: nil,
+            modifiedAt: nil
         )
     }
 }

@@ -167,40 +167,53 @@ struct FileItemSorter {
 }
 
 struct FileSystemService {
-    private let fileManager = FileManager.default
-    private let keys: Set<URLResourceKey> = [
-        .contentModificationDateKey,
-        .fileSizeKey,
-        .isDirectoryKey,
-        .localizedTypeDescriptionKey,
-        .nameKey,
-    ]
+    private let listDirectoryItems: (URL) throws -> [FileItem]
+
+    init(fileManager: FileManager = .default) {
+        let keys: Set<URLResourceKey> = [
+            .contentModificationDateKey,
+            .fileSizeKey,
+            .isDirectoryKey,
+            .localizedTypeDescriptionKey,
+            .nameKey,
+        ]
+
+        listDirectoryItems = { url in
+            let itemURLs = try fileManager.contentsOfDirectory(
+                at: url,
+                includingPropertiesForKeys: Array(keys),
+                options: [.skipsPackageDescendants]
+            )
+
+            return try itemURLs.map { itemURL in
+                let values = try itemURL.resourceValues(forKeys: keys)
+                let isDirectory = values.isDirectory ?? false
+
+                return FileItem(
+                    url: itemURL.standardizedFileURL,
+                    name: values.name ?? itemURL.lastPathComponent,
+                    kind: values.localizedTypeDescription ?? (isDirectory ? "Folder" : "Item"),
+                    isDirectory: isDirectory,
+                    size: values.fileSize.map(Int64.init),
+                    modifiedAt: values.contentModificationDate
+                )
+            }
+        }
+    }
+
+    init(listDirectory: @escaping (URL) throws -> [FileItem]) {
+        self.listDirectoryItems = listDirectory
+    }
 
     func listDirectory(at url: URL) throws -> [FileItem] {
-        let itemURLs = try fileManager.contentsOfDirectory(
-            at: url,
-            includingPropertiesForKeys: Array(keys),
-            options: [.skipsPackageDescendants]
-        )
-
-        return try itemURLs.map { itemURL in
-            let values = try itemURL.resourceValues(forKeys: keys)
-            let isDirectory = values.isDirectory ?? false
-
-            return FileItem(
-                url: itemURL.standardizedFileURL,
-                name: values.name ?? itemURL.lastPathComponent,
-                kind: values.localizedTypeDescription ?? (isDirectory ? "Folder" : "Item"),
-                isDirectory: isDirectory,
-                size: values.fileSize.map(Int64.init),
-                modifiedAt: values.contentModificationDate
-            )
-        }
+        try listDirectoryItems(url)
     }
 }
 
 @MainActor
 final class ExplorerModel: ObservableObject {
+    private static let fileSystemRootURL = URL(fileURLWithPath: "/")
+
     private struct FilterSessionSnapshot {
         let focusTarget: ExplorerFocusTarget?
         let filterText: String
@@ -233,19 +246,26 @@ final class ExplorerModel: ObservableObject {
     @Published private(set) var expandedPaths: Set<String> = ["/"]
     @Published private(set) var sidebarRevealRequest = UUID()
     @Published private(set) var filterFocusRequest = UUID()
+    @Published private(set) var canGoBack = false
+    @Published private(set) var canGoForward = false
 
     private let fileSystem: FileSystemService
+    private let homeDirectory: URL
     private var allItems: [FileItem] = []
     private var filterSessionSnapshot: FilterSessionSnapshot?
+    private var backHistory: [URL] = []
+    private var forwardHistory: [URL] = []
 
     init(
         launchURL: URL,
-        fileSystem: FileSystemService = FileSystemService()
+        fileSystem: FileSystemService = FileSystemService(),
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) {
+        self.homeDirectory = homeDirectory.standardizedFileURL
         self.currentDirectory = launchURL.standardizedFileURL
         self.selectedTreePath = launchURL.standardizedFileURL.path
         self.rootNode = FolderNode(
-            url: URL(fileURLWithPath: "/"),
+            url: Self.fileSystemRootURL,
             displayName: "/",
             childrenLoaded: false
         )
@@ -258,6 +278,14 @@ final class ExplorerModel: ObservableObject {
 
     var currentDirectoryDisplayName: String {
         currentDirectory.spruceDisplayName
+    }
+
+    var canGoUp: Bool {
+        currentDirectory.path != "/"
+    }
+
+    var isAtHomeDirectory: Bool {
+        currentDirectory.path == homeDirectory.path
     }
 
     @discardableResult
@@ -350,6 +378,28 @@ final class ExplorerModel: ObservableObject {
         NSWorkspace.shared.open(item.url)
     }
 
+    func goHome() {
+        openDirectory(homeDirectory, revealInSidebar: true)
+    }
+
+    func goBack() {
+        guard let previousDirectory = backHistory.popLast() else {
+            return
+        }
+
+        forwardHistory.append(currentDirectory)
+        openDirectory(previousDirectory, revealInSidebar: true, recordHistory: false)
+    }
+
+    func goForward() {
+        guard let nextDirectory = forwardHistory.popLast() else {
+            return
+        }
+
+        backHistory.append(currentDirectory)
+        openDirectory(nextDirectory, revealInSidebar: true, recordHistory: false)
+    }
+
     func goUp() {
         guard currentDirectory.path != "/" else {
             return
@@ -428,9 +478,14 @@ final class ExplorerModel: ObservableObject {
         return (true, snapshot.focusTarget)
     }
 
-    private func openDirectory(_ url: URL, revealInSidebar: Bool = false) {
+    private func openDirectory(_ url: URL, revealInSidebar: Bool = false, recordHistory: Bool = true) {
         let nextDirectory = url.standardizedFileURL
         let didChangeDirectory = currentDirectory.path != nextDirectory.path
+
+        if didChangeDirectory, recordHistory {
+            backHistory.append(currentDirectory)
+            forwardHistory.removeAll()
+        }
 
         if didChangeDirectory {
             endFilterSession()
@@ -449,6 +504,7 @@ final class ExplorerModel: ObservableObject {
             sidebarRevealRequest = UUID()
         }
         reloadCurrentDirectoryContents()
+        updateNavigationAvailability()
     }
 
     private func reloadCurrentDirectoryContents() {
@@ -537,6 +593,11 @@ final class ExplorerModel: ObservableObject {
         }
     }
 
+    private func updateNavigationAvailability() {
+        canGoBack = !backHistory.isEmpty
+        canGoForward = !forwardHistory.isEmpty
+    }
+
     private func ensurePathVisibleInTree(_ url: URL) {
         guard url.path != "/" else {
             expandedPaths.insert("/")
@@ -570,7 +631,12 @@ final class ExplorerModel: ObservableObject {
     }
 
     private func handleHiddenFileVisibilityChange() {
-        invalidateNode(at: rootNode.url)
+        rootNode = FolderNode(
+            url: Self.fileSystemRootURL,
+            displayName: "/",
+            childrenLoaded: false
+        )
+        loadChildren(of: rootNode)
         selectedTreePath = currentDirectory.path
         ensurePathVisibleInTree(currentDirectory)
         reloadCurrentDirectoryContents()

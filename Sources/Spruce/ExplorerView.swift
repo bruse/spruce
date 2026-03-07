@@ -21,24 +21,61 @@ struct ExplorerView: View {
         }
         .background(WindowTitleObserver(title: model.currentDirectoryDisplayName))
         .toolbar {
-            ToolbarItemGroup {
-                Button {
-                    model.goUp()
-                } label: {
-                    Label("Up", systemImage: "arrow.up")
-                }
-                .disabled(model.currentDirectory.path == "/")
-
-                Button {
-                    model.refreshCurrentDirectory()
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }
+            ToolbarItemGroup(placement: .navigation) {
+                homeButton
+                backButton
+                forwardButton
+                upButton
+                refreshButton
             }
 
-            ToolbarItem(placement: .principal) {
+            ToolbarItem(placement: .primaryAction) {
                 filterField
             }
+        }
+    }
+
+    private var homeButton: some View {
+        Button {
+            model.goHome()
+        } label: {
+            Label("Home", systemImage: "house")
+        }
+        .disabled(model.isAtHomeDirectory)
+    }
+
+    private var backButton: some View {
+        Button {
+            model.goBack()
+        } label: {
+            Label("Back", systemImage: "chevron.left")
+        }
+        .disabled(!model.canGoBack)
+    }
+
+    private var forwardButton: some View {
+        Button {
+            model.goForward()
+        } label: {
+            Label("Forward", systemImage: "chevron.right")
+        }
+        .disabled(!model.canGoForward)
+    }
+
+    private var upButton: some View {
+        Button {
+            model.goUp()
+        } label: {
+            Label("Up", systemImage: "arrow.up")
+        }
+        .disabled(!model.canGoUp)
+    }
+
+    private var refreshButton: some View {
+        Button {
+            model.refreshCurrentDirectory()
+        } label: {
+            Label("Refresh", systemImage: "arrow.clockwise")
         }
     }
 
@@ -101,7 +138,8 @@ struct ExplorerView: View {
             }
         }
         .font(.system(size: 12))
-        .padding(.horizontal, 12)
+        .padding(.leading, 16)
+        .padding(.trailing, 12)
         .padding(.vertical, 6)
         .background(.bar)
     }

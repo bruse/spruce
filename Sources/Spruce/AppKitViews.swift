@@ -496,7 +496,7 @@ struct ToolbarFilterField: NSViewRepresentable {
     func makeNSView(context: Context) -> NSSearchField {
         let searchField = FilterSearchField(frame: NSRect(x: 0, y: 0, width: 260, height: 0))
         searchField.delegate = context.coordinator
-        searchField.placeholderString = "Filter current folder"
+        searchField.placeholderString = "⌘F to filter"
         searchField.sendsSearchStringImmediately = true
         searchField.stringValue = text
         searchField.onBeginFilterSession = { previousResponder in
