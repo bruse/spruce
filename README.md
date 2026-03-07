@@ -1,0 +1,33 @@
+# Spruce
+
+Spruce is a command-line-built macOS file manager with a `/`-rooted explorer model.
+
+## Development
+
+`swift build`
+
+`swift run Spruce`
+
+`swift test`
+
+Pass a launch path to open there instead of `~`:
+
+`swift run Spruce /tmp`
+
+## App Bundle
+
+`./scripts/build-app.sh`
+
+This assembles `dist/Spruce.app` and signs it without sandbox entitlements, so the app navigates the real filesystem directly.
+
+## Current State
+
+The first implementation includes:
+
+- Swift Package Manager project layout
+- SwiftUI shell with AppKit-backed folder tree and details list
+- `/` as the navigation root
+- `~` or explicit launch-path startup behavior
+- Direct filesystem access with normal macOS/Unix permission errors
+
+The Apple command-line tools in this environment are currently blocked by an unaccepted Xcode license, so build and runtime verification must wait until that is resolved.
