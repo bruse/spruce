@@ -138,12 +138,7 @@ struct SidebarOutlineView: NSViewRepresentable {
         if let outlineView = context.coordinator.outlineView {
             SidebarFocusController.shared.register(outlineView)
         }
-        context.coordinator.beginProgrammaticUpdate()
-        defer { context.coordinator.endProgrammaticUpdate() }
-        context.coordinator.outlineView?.reloadData()
-        context.coordinator.restoreExpansion()
-        context.coordinator.selectCurrentPath()
-        context.coordinator.revealCurrentPathIfNeeded()
+        context.coordinator.syncFromModel()
     }
 
     static func dismantleNSView(_ scrollView: NSScrollView, coordinator: SidebarCoordinator) {
@@ -160,6 +155,9 @@ final class SidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOutlineView
     private var isApplyingSelection = false
     private var isProgrammaticTreeUpdate = false
     private var lastHandledRevealRequest = UUID()
+    private var lastSyncedTreeRevision = -1
+    private var lastSyncedExpandedPaths: Set<String> = []
+    private var lastSyncedSelectedTreePath: String?
 
     init(model: ExplorerModel) {
         self.model = model
@@ -171,6 +169,65 @@ final class SidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOutlineView
 
     func endProgrammaticUpdate() {
         isProgrammaticTreeUpdate = false
+    }
+
+    func syncFromModel() {
+        guard let outlineView else {
+            return
+        }
+
+        let treeRevision = model.currentSidebarTreeRevision
+        let expandedPaths = model.expandedPaths
+        let selectedTreePath = model.selectedTreePath
+        let revealRequest = model.sidebarRevealRequest
+
+        let needsReloadData = treeRevision != lastSyncedTreeRevision
+        let needsRestoreExpansion = needsReloadData || expandedPaths != lastSyncedExpandedPaths
+        let needsSelection = needsRestoreExpansion || selectedTreePath != lastSyncedSelectedTreePath
+        let needsReveal = revealRequest != lastHandledRevealRequest
+
+        guard needsReloadData || needsRestoreExpansion || needsSelection || needsReveal else {
+            return
+        }
+
+        beginProgrammaticUpdate()
+        defer { endProgrammaticUpdate() }
+
+        var targetRow: Int?
+
+        if needsReloadData {
+            reloadData()
+            lastSyncedTreeRevision = treeRevision
+        }
+
+        if needsRestoreExpansion {
+            restoreExpansion()
+            lastSyncedExpandedPaths = expandedPaths
+            targetRow = resolvedTargetRow(in: outlineView, selectedTreePath: selectedTreePath)
+        }
+
+        if needsSelection {
+            if targetRow == nil {
+                targetRow = resolvedTargetRow(in: outlineView, selectedTreePath: selectedTreePath)
+            }
+            selectCurrentPath(precomputedRow: targetRow)
+            lastSyncedSelectedTreePath = selectedTreePath
+        }
+
+        if needsReveal {
+            if targetRow == nil {
+                targetRow = resolvedTargetRow(in: outlineView, selectedTreePath: selectedTreePath)
+            }
+            revealCurrentPathIfNeeded(precomputedRow: targetRow)
+        }
+    }
+
+    func reloadData() {
+        guard let outlineView else {
+            return
+        }
+
+        outlineView.reloadData()
     }
 
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
@@ -327,27 +384,35 @@ final class SidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOutlineView
             outlineView.expandItem(model.rootNode)
         }
 
-        expandChildren(of: model.rootNode, in: outlineView)
+        restoreExpandedChildren(of: model.rootNode, in: outlineView)
     }
 
     func selectCurrentPath() {
+        selectCurrentPath(precomputedRow: nil)
+    }
+
+    func selectCurrentPath(precomputedRow: Int?) {
         guard let outlineView, let targetPath = model.selectedTreePath else {
             return
         }
 
-        let row = row(for: targetPath, in: outlineView)
-        guard row >= 0 else {
+        let targetRow = precomputedRow ?? resolvedRow(for: targetPath, in: outlineView)
+        guard targetRow >= 0 else {
             return
         }
 
-        if outlineView.selectedRow != row {
+        if outlineView.selectedRow != targetRow {
             isApplyingSelection = true
-            outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            outlineView.selectRowIndexes(IndexSet(integer: targetRow), byExtendingSelection: false)
             isApplyingSelection = false
         }
     }
 
     func revealCurrentPathIfNeeded() {
+        revealCurrentPathIfNeeded(precomputedRow: nil)
+    }
+
+    func revealCurrentPathIfNeeded(precomputedRow: Int?) {
         guard let outlineView else {
             return
         }
@@ -363,15 +428,18 @@ final class SidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOutlineView
             return
         }
 
-        let row = row(for: targetPath, in: outlineView)
-        guard row >= 0 else {
+        let targetRow = precomputedRow ?? resolvedRow(for: targetPath, in: outlineView)
+        guard targetRow >= 0 else {
             return
         }
 
-        centerRow(row, in: outlineView)
+        guard !outlineView.rows(in: outlineView.visibleRect).contains(targetRow) else {
+            return
+        }
+        centerRow(targetRow, in: outlineView)
     }
 
-    private func expandChildren(of node: FolderNode, in outlineView: NSOutlineView) {
+    private func restoreExpandedChildren(of node: FolderNode, in outlineView: NSOutlineView) {
         guard model.expandedPaths.contains(node.url.path) else {
             return
         }
@@ -385,7 +453,7 @@ final class SidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOutlineView
         }
 
         for child in node.children where model.expandedPaths.contains(child.url.path) {
-            expandChildren(of: child, in: outlineView)
+            restoreExpandedChildren(of: child, in: outlineView)
         }
     }
 
@@ -401,6 +469,18 @@ final class SidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOutlineView
         }
 
         return -1
+    }
+
+    private func resolvedTargetRow(in outlineView: NSOutlineView, selectedTreePath: String?) -> Int? {
+        guard let selectedTreePath else {
+            return nil
+        }
+
+        return resolvedRow(for: selectedTreePath, in: outlineView)
+    }
+
+    private func resolvedRow(for path: String, in outlineView: NSOutlineView) -> Int {
+        row(for: path, in: outlineView)
     }
 
     private func centerRow(_ row: Int, in outlineView: NSOutlineView) {
@@ -734,7 +814,7 @@ struct FileTableView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let tableView = InteractiveFileTableView()
-        tableView.usesAlternatingRowBackgroundColors = true
+        tableView.usesAlternatingRowBackgroundColors = model.usesAlternatingRowBackgrounds
         tableView.allowsMultipleSelection = true
         tableView.focusRingType = .none
         tableView.rowSizeStyle = .default
@@ -804,6 +884,10 @@ struct FileTableView: NSViewRepresentable {
         context.coordinator.model = model
         if let tableView = context.coordinator.tableView {
             FileTableFocusController.shared.register(tableView)
+            if tableView.usesAlternatingRowBackgroundColors != model.usesAlternatingRowBackgrounds {
+                tableView.usesAlternatingRowBackgroundColors = model.usesAlternatingRowBackgrounds
+                tableView.needsDisplay = true
+            }
         }
         context.coordinator.reloadDataIfNeeded()
         context.coordinator.applySelection()
@@ -826,7 +910,6 @@ final class FileTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         return formatter
     }()
     private static let workspace = NSWorkspace.shared
-
     var model: ExplorerModel
     weak var tableView: NSTableView?
     private var isApplyingSelection = false

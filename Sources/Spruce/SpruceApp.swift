@@ -44,6 +44,10 @@ struct SpruceCommands: Commands {
             Toggle("Show hidden files", isOn: $model.showsHiddenFiles)
         }
 
+        CommandMenu("View") {
+            Toggle("Alternating row backgrounds", isOn: $model.usesAlternatingRowBackgrounds)
+        }
+
         CommandMenu("Go") {
             Button("Up") {
                 model.goUp()

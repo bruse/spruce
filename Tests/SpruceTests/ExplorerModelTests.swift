@@ -162,6 +162,29 @@ struct ExplorerModelTests {
     }
 
     @Test
+    func revisitingMaterializedSidebarPathKeepsTreeRevisionStable() throws {
+        try withTemporaryDirectory { directoryURL in
+            try makeDirectory(named: "child", in: directoryURL)
+            let childURL = directoryURL.appendingPathComponent("child", isDirectory: true)
+
+            let model = ExplorerModel(launchURL: directoryURL)
+            let initialRevision = model.currentSidebarTreeRevision
+
+            model.selectTreeNode(childURL)
+            let revisionAfterFirstVisit = model.currentSidebarTreeRevision
+
+            model.selectTreeNode(directoryURL)
+            let revisionAfterReturning = model.currentSidebarTreeRevision
+
+            model.selectTreeNode(childURL)
+
+            #expect(revisionAfterFirstVisit > initialRevision)
+            #expect(revisionAfterReturning == revisionAfterFirstVisit)
+            #expect(model.currentSidebarTreeRevision == revisionAfterFirstVisit)
+        }
+    }
+
+    @Test
     func refreshingCurrentFolderKeepsFilter() throws {
         try withTemporaryDirectory { directoryURL in
             try makeFile(named: "alpha.txt", in: directoryURL)

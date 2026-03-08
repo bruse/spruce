@@ -230,6 +230,7 @@ final class ExplorerModel: ObservableObject {
     @Published var showsHiddenFiles = false {
         didSet { handleHiddenFileVisibilityChange() }
     }
+    @Published var usesAlternatingRowBackgrounds = false
     @Published var selectedTreePath: String?
     @Published var selectedItemPaths: Set<String> = [] {
         didSet { updateStatusText() }
@@ -260,6 +261,11 @@ final class ExplorerModel: ObservableObject {
     private var filterSessionSnapshot: FilterSessionSnapshot?
     private var backHistory: [URL] = []
     private var forwardHistory: [URL] = []
+    private var sidebarTreeRevision = 0
+
+    var currentSidebarTreeRevision: Int {
+        sidebarTreeRevision
+    }
 
     init(
         launchURL: URL,
@@ -344,9 +350,11 @@ final class ExplorerModel: ObservableObject {
             }
             node.accessState = .accessible
             node.childrenLoaded = true
+            markSidebarTreeChanged()
         case let .failure(error):
             node.childrenLoaded = true
             node.accessState = state(for: error)
+            markSidebarTreeChanged()
         }
 
         return true
@@ -674,7 +682,11 @@ final class ExplorerModel: ObservableObject {
         )
     }
 
-    private func openDirectory(_ url: URL, revealInSidebar: Bool = false, recordHistory: Bool = true) {
+    private func openDirectory(
+        _ url: URL,
+        revealInSidebar: Bool = false,
+        recordHistory: Bool = true
+    ) {
         let nextDirectory = url.standardizedFileURL
         let didChangeDirectory = currentDirectory.path != nextDirectory.path
 
@@ -990,6 +1002,8 @@ final class ExplorerModel: ObservableObject {
     }
 
     private func ensurePathVisibleInTree(_ url: URL) {
+        var didChangeTree = false
+
         guard url.path != "/" else {
             expandedPaths.insert("/")
             return
@@ -1013,11 +1027,16 @@ final class ExplorerModel: ObservableObject {
                 cursor.children.sort {
                     $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending
                 }
+                didChangeTree = true
                 next = injectedNode
             }
 
             expandedPaths.insert(cursor.url.path)
             cursor = next
+        }
+
+        if didChangeTree {
+            markSidebarTreeChanged()
         }
     }
 
@@ -1027,6 +1046,7 @@ final class ExplorerModel: ObservableObject {
             displayName: "/",
             childrenLoaded: false
         )
+        markSidebarTreeChanged()
         loadChildren(of: rootNode)
         selectedTreePath = currentDirectory.path
         ensurePathVisibleInTree(currentDirectory)
@@ -1040,6 +1060,11 @@ final class ExplorerModel: ObservableObject {
 
     private func invalidateNode(at url: URL) {
         resetLoadState(node: rootNode, targetPath: url.standardizedFileURL.path)
+        markSidebarTreeChanged()
+    }
+
+    private func markSidebarTreeChanged() {
+        sidebarTreeRevision &+= 1
     }
 
     private func resetLoadState(node: FolderNode, targetPath: String) {
