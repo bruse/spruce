@@ -4,6 +4,8 @@
 
 Spruce is simple two pane file manager for MacOS
 
+![Spruce screenshot](./spruce-screenshot.png)
+
 ## Development
 
 `swift build`
