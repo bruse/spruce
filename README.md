@@ -1,5 +1,7 @@
 # Spruce
 
+*WARNING:* This repo is mostly vibe-coded over a few hours. Act accordingly.
+
 Spruce is simple two pane file manager for MacOS
 
 ## Development
