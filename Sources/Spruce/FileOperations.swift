@@ -347,13 +347,18 @@ struct FileOperationService {
             .contentModificationDateKey,
             .fileSizeKey,
             .isDirectoryKey,
-            .localizedTypeDescriptionKey,
+            .isSymbolicLinkKey,
             .nameKey,
         ]
         let values = try url.resourceValues(forKeys: resourceKeys)
         let attributes = try fileSystem.attributesOfItem(atPath: url.path)
         let permissions = (attributes[.posixPermissions] as? NSNumber)?.uint16Value ?? 0
-        let isDirectory = values.isDirectory ?? false
+        let isDirectory = FileKindResolver.isNavigableDirectory(
+            at: url,
+            isDirectory: values.isDirectory,
+            isSymbolicLink: values.isSymbolicLink
+        )
+        let localizedTypeDescription = FileKindResolver.bestEffortLocalizedTypeDescription(at: url)
         let sizeDescription: String
 
         if isDirectory {
@@ -381,7 +386,11 @@ struct FileOperationService {
             url: url,
             name: values.name ?? url.lastPathComponent,
             fullPath: url.path,
-            kind: values.localizedTypeDescription ?? (isDirectory ? "Folder" : "Item"),
+            kind: FileKindResolver.displayKind(
+                at: url,
+                localizedTypeDescription: localizedTypeDescription,
+                isDirectory: isDirectory
+            ),
             sizeDescription: sizeDescription,
             modifiedDescription: modifiedDescription,
             ownerName: attributes[.ownerAccountName] as? String,

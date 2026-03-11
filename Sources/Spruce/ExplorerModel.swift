@@ -174,7 +174,7 @@ struct FileSystemService {
             .contentModificationDateKey,
             .fileSizeKey,
             .isDirectoryKey,
-            .localizedTypeDescriptionKey,
+            .isSymbolicLinkKey,
             .nameKey,
         ]
 
@@ -187,12 +187,23 @@ struct FileSystemService {
 
             return try itemURLs.map { itemURL in
                 let values = try itemURL.resourceValues(forKeys: keys)
-                let isDirectory = values.isDirectory ?? false
+                let isDirectory = FileKindResolver.isNavigableDirectory(
+                    at: itemURL,
+                    isDirectory: values.isDirectory,
+                    isSymbolicLink: values.isSymbolicLink
+                )
+                let localizedTypeDescription = FileKindResolver.bestEffortLocalizedTypeDescription(
+                    at: itemURL
+                )
 
                 return FileItem(
                     url: itemURL.standardizedFileURL,
                     name: values.name ?? itemURL.lastPathComponent,
-                    kind: values.localizedTypeDescription ?? (isDirectory ? "Folder" : "Item"),
+                    kind: FileKindResolver.displayKind(
+                        at: itemURL,
+                        localizedTypeDescription: localizedTypeDescription,
+                        isDirectory: isDirectory
+                    ),
                     isDirectory: isDirectory,
                     size: values.fileSize.map(Int64.init),
                     modifiedAt: values.contentModificationDate

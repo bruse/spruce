@@ -51,6 +51,25 @@ struct ExplorerModelTests {
     }
 
     @Test
+    func sidebarTreatsSymlinkedDirectoriesAsFolders() throws {
+        try withTemporaryDirectory { directoryURL in
+            try makeDirectory(named: "real-folder", in: directoryURL)
+
+            let symlinkURL = directoryURL.appendingPathComponent("linked-folder")
+            try FileManager.default.createSymbolicLink(
+                at: symlinkURL,
+                withDestinationURL: directoryURL.appendingPathComponent("real-folder", isDirectory: true)
+            )
+
+            let model = ExplorerModel(launchURL: directoryURL)
+            let node = FolderNode(url: directoryURL)
+
+            #expect(model.loadChildren(of: node) == true)
+            #expect(Set(node.children.map(\.displayName)) == Set(["linked-folder", "real-folder"]))
+        }
+    }
+
+    @Test
     func togglingHiddenFilesKeepsSidebarRootAnchoredAtFilesystemRoot() {
         let launchURL = URL(fileURLWithPath: "/Users/tester/Documents", isDirectory: true)
         let fileSystem = FileSystemService { url in
